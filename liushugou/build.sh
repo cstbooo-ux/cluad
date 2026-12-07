@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 从头重新渲染全部段落，并拼出全片预览 out/预览_全片.mp4。在 liushugou/ 目录里运行：bash build.sh
 # 只重做某几段：bash build.sh s5 s9（然后会重新拼预览）
+# 只拼预览不渲染：bash build.sh --join
 # 有配音/图片时会自动用上 assets/audio/、assets/img/ 里对应的文件，没有的地方用占位。
 set -e
 cd "$(dirname "$0")"
@@ -27,9 +28,11 @@ export A
 
 ALL="s0 s1 s2 s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
 TODO="${*:-$ALL}"
-echo "渲染：$TODO"
-# 4 核机器同时跑 3 段
-printf "%s\n" $TODO | xargs -P 3 -I{} bash -c 'render {}'
+if [ "$1" != "--join" ]; then
+  echo "渲染：$TODO"
+  # 4 核机器同时跑 3 段
+  printf "%s\n" $TODO | xargs -P 3 -I{} bash -c 'render {}'
+fi
 
 # 拼全片预览（顺序就是播放顺序）
 ORDER="s0 s1 s2_title s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
@@ -40,4 +43,7 @@ done
 ffmpeg -v error -y $IN -filter_complex "${FC}concat=n=$k:v=1:a=1[v][a]" \
   -map "[v]" -map "[a]" -c:v libx264 -crf 26 -preset medium -pix_fmt yuv420p -aspect 4:3 \
   -c:a aac -b:a 160k "out/预览_全片.mp4"
-echo "done: out/预览_全片.mp4"
+# 发手机看的小版本（640x480）
+ffmpeg -v error -y -i "out/预览_全片.mp4" -vf scale=640:480 -c:v libx264 -crf 30 -preset medium -pix_fmt yuv420p \
+  -aspect 4:3 -c:a aac -b:a 96k "out/预览_全片_小.mp4"
+echo "done: out/预览_全片.mp4（小版本 out/预览_全片_小.mp4）"

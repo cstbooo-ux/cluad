@@ -24,6 +24,16 @@ VILLAGE = np.asarray(Image.open(os.path.join(IMG, "s1_村子全景.png")).conver
 POLE = np.asarray(Image.open(os.path.join(IMG, "s1_喇叭.png")).convert("RGB"))
 LABEL = np.asarray(Image.open(os.path.join(IMG, "tape1_标签.png")).convert("RGB"))
 OSD_DATE = "1994  8.16"
+LINES = [
+    ("广播", "喂，喂——"),
+    ("广播", "各位社员、各位村民注意了哈，现在广播几个事情。"),
+    ("广播", "第一个，明天上午九点，乡卫生院的医生来村小学打防疫针。屋头有七岁以下娃儿的，记到带起去，莫忘了带接种本本。"),
+    ("广播", "第二个，今年的提留款，还没交的抓紧时间交到村会计那儿，月底之前哈。"),
+    ("广播", "第三个，最近村头有疯狗，各家各户把自家的狗拴好。"),
+    ("广播", "还有一个事情哈。最近夜里头，有人在田坎上、坟园边边，碰到有人拦到问话。", 2.0),
+    ("广播", "不管是生人还是熟人，不管他问你啥子，你都莫答应他。直接回屋，把门闩到。"),
+    ("广播", "好，就这几个事情。再广播一遍——"),
+]
 
 # (图, 基准时长, 起始框(cx,cy,w), 结束框, 对焦拉风箱)
 SHOTS = [
@@ -114,16 +124,21 @@ def handling():
 
 
 def main(vo_path=None):
+    """配音自动从 assets/audio/s1_广播.* 找（没有就用占位人声）；vo_path 参数是旧用法，忽略"""
+    from tools.seg import voice_track, sub_at, up_sub
+    from tools.sfx import thud
     sec = lambda s: int(round(s * FPS))
     base = sum(s[1] for s in SHOTS)
-    vo = None
     VO_START = 1.2    # 第一个镜头开始后多久响起广播
-    if vo_path:
-        vo = A.loudspeaker(A.load(vo_path), seed=3, distance=1.3)
-        need = VO_START + len(vo) / A.SR + 0.3
-        stretch = need / base
-    else:
-        stretch = 1.0
+    raw, timed, vend = voice_track("s1_广播", LINES, start=0.0, babble_seed=10, f0=116)
+    taps = A.silence(0.6)                                  # 先用手指敲两下话筒
+    for k in (0.0, 0.28):
+        taps = A.place(taps, thud(0.5, seed=k > 0), k)
+    raw = A.place(A.place(A.silence(0), taps, 0), raw, 0.7)
+    timed = [(a + VO_START + 0.7, b + VO_START + 0.7, sp, x) for (a, b, sp, x) in timed]
+    vo = A.loudspeaker(raw, seed=3, distance=1.3)
+    need = VO_START + len(vo) / A.SR + 0.3
+    stretch = need / base
 
     path = os.path.join(OUT, "s1.mp4")
     enc = Encoder(path, OUT_SIZE)
@@ -172,6 +187,9 @@ def main(vo_path=None):
             out = cam.process(src, fi, tracking=tr)
             if i == 0:
                 out = (out * 0.5 + snow(fi, OUT_SIZE, seed=k) * 0.5).astype(np.uint8)
+            txt, _ = sub_at(timed, t + i / FPS - cam_t0)
+            if txt:
+                out = up_sub(out, txt)
             enc.write(out); fi += 1
         aud = A.place(aud, handling(), t)
         t += n / FPS
@@ -188,9 +206,8 @@ def main(vo_path=None):
     # 环境声（只在摄像机素材部分）
     cam_dur = t - 1.2 - cam_t0
     amb = wind(cam_dur, 1) + cicadas(cam_dur, 2) + birds(cam_dur, 3)
-    if vo is not None:
-        amb = A.place(amb, vo, VO_START, 0.9)
-        amb = amb[: int(cam_dur * A.SR)]
+    amb = A.place(amb, vo, VO_START, 0.9)
+    amb = amb[: int(cam_dur * A.SR)]
     amb = A.tape(amb, hiss=0.007, seed=21)
     aud = A.place(aud, amb, cam_t0)
     aud = A.place(aud, A.silence(0.01), t)
