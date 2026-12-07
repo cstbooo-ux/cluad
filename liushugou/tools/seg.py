@@ -134,11 +134,21 @@ def _ease(x):
     return x * x * (3 - 2 * x)
 
 
-def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None, rects=None):
+def fit_rect(cx, cy, w, W, H, margin=1.0, aspect=SRC_W / SRC_H):
+    """把取景框（像素）收进图片里面：不比图大，不出边（宽图/窄图都不会露出镜像的边）"""
+    w = min(w, W * margin, H * aspect * margin)
+    h = w / aspect
+    cx = float(np.clip(cx, w / 2, W - w / 2))
+    cy = float(np.clip(cy, h / 2, H - h / 2))
+    return cx, cy, w
+
+
+def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None, rects=None, fit=True):
     """
     imgs: 一张图或帧列表；r0/r1: 起止取景 (cx, cy, w)，归一化（w 是图宽的比例）
     seq: 每个输出帧用 imgs 里的哪一帧（也可以每帧直接给一张图：imgs 传帧列表，seq 传 range）
     rects: 每帧单独给取景（给了就不用 r0/r1）
+    fit: 取景框自动收进图片里（默认开）
     逐帧返回 (768x576 源画面, 仿射矩阵 M)
     """
     if isinstance(imgs, np.ndarray):
@@ -156,6 +166,8 @@ def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None, rects=None):
         w = np.exp(np.log(a[2] * W) + (np.log(b[2] * W) - np.log(a[2] * W)) * k)
         cx += sx[i] * w * 0.006 * shake
         cy += sy[i] * w * 0.006 * shake
+        if fit:
+            cx, cy, w = fit_rect(cx, cy, w, W, H, margin=0.985 if shake else 1.0)
         M = cv2.getRotationMatrix2D((cx, cy), rot[i], SRC_W / w)
         M[0, 2] += SRC_W / 2 - cx
         M[1, 2] += SRC_H / 2 - cy
@@ -400,7 +412,7 @@ def _talk(self, aid, vhs, lines, on=(), rect=(0.5, 0.45, 0.95), rect_end=None, l
 Seg.talk = _talk
 
 
-def photo_shot(img, n, r0, r1=None, size=OUT_SIZE, with_m=False):
+def photo_shot(img, n, r0, r1=None, size=OUT_SIZE, with_m=False, fit=True):
     """上传者那一层的照片：干净、不晃、直接按输出分辨率取景（慢推慢移）。
     with_m=True 时返回 (画面, M)，M 把照片坐标换到输出画面（像素）"""
     r1 = r1 or r0
@@ -410,6 +422,8 @@ def photo_shot(img, n, r0, r1=None, size=OUT_SIZE, with_m=False):
         cx = (r0[0] + (r1[0] - r0[0]) * k) * W
         cy = (r0[1] + (r1[1] - r0[1]) * k) * H
         w = np.exp(np.log(r0[2] * W) + (np.log(r1[2] * W) - np.log(r0[2] * W)) * k)
+        if fit:
+            cx, cy, w = fit_rect(cx, cy, w, W, H, aspect=size[0] / size[1])
         s = size[0] / w
         M = np.float32([[s, 0, size[0] / 2 - cx * s], [0, s, size[1] / 2 - cy * s]])
         fr = cv2.warpAffine(img, M, size, flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,

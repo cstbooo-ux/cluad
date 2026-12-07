@@ -80,12 +80,20 @@ def _turn(i):
 PH_SIZE = (1200, 900)
 
 
+# 文件名里的编号和代码里的编号写法不一样时，在这里对上
+ALIAS = {"N1a": "N1-1", "N1b": "N1-2"}
+
+
 def _find_own(aid):
-    for ext in ("gif", "png", "jpg", "jpeg", "webp"):
-        hits = sorted(glob.glob(os.path.join(IMG_DIR, f"{aid}_*.{ext}")) +
-                      glob.glob(os.path.join(IMG_DIR, f"{aid}.{ext}")))
-        if hits:
-            return hits[0]
+    """在 assets/img/ 和它的子文件夹里找「编号_*.扩展名」或「编号.扩展名」"""
+    for name in dict.fromkeys((aid, ALIAS.get(aid, aid))):
+        for ext in ("gif", "png", "jpg", "jpeg", "webp"):
+            hits = []
+            for pat in (f"{name}_*.{ext}", f"{name}.{ext}"):
+                hits += glob.glob(os.path.join(IMG_DIR, pat))
+                hits += glob.glob(os.path.join(IMG_DIR, "**", pat), recursive=True)
+            if hits:
+                return sorted(set(hits))[0]
     return None
 
 
@@ -168,12 +176,13 @@ def eyes(aid, frame=None):
     """遮挡条列表 [(cx, cy, w, h, 角度)]，归一化坐标。meta 里有 eyes_frames 时按帧取"""
     m = _meta_for(aid)
     if find(aid) is not None:
+        extra = [tuple(e) for e in (m or {}).get("eyes_extra", [])]       # 自动检测漏掉、手动补的
         if m and frame is not None and "eyes_frames" in m:
-            return [tuple(e) for e in m["eyes_frames"][frame]]
+            return [tuple(e) for e in m["eyes_frames"][frame % len(m["eyes_frames"])]] + extra
         if not m or "eyes" not in m:
-            print(f"  ! {aid} 是真图但 meta.json 里还没有眼睛位置，先不加遮挡条")
-            return []
-        return [tuple(e) for e in m["eyes"]]
+            print(f"  ! {aid} 是真图但 meta.json 里还没有眼睛位置，先不加遮挡条（运行 python3 tools/auto_meta.py）")
+            return extra
+        return [tuple(e) for e in m["eyes"]] + extra
     W, H = PH_SIZE
     out = []
     tr = _turn(frame) if (aid in TURN_IDS and frame is not None) else 0.0
@@ -235,9 +244,9 @@ def cutout(aid="W7"):
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     key = np.clip((g - np.maximum(r, b) - 25) / 40, 0, 1)        # 绿得越多越透明
     import cv2
-    a = cv2.GaussianBlur(1 - key, (0, 0), 1.0)
-    spill = np.minimum(g, np.maximum(r, b) + 10)                 # 去绿边
-    rgb[..., 1] = np.where(key > 0, spill, g)
+    a = cv2.erode(1 - key, np.ones((3, 3), np.uint8))            # 往里收 1 像素，去掉绿边
+    a = cv2.GaussianBlur(a, (0, 0), 1.0)
+    rgb[..., 1] = np.minimum(g, np.maximum(r, b) + 4)            # 去绿溢色（人身上本来就没有绿色）
     rgba = np.dstack([rgb, a * 255]).clip(0, 255).astype(np.uint8)
     H, W = rgba.shape[:2]
     m = _meta().get(aid, {})
@@ -248,6 +257,23 @@ def cutout(aid="W7"):
     cx, cy, w, h, _ = eyes_[0]
     R = w * W / 1.45
     return rgba, R, (cx * W, cy * H + 0.11 * R), eyes_
+
+
+def _match_color(lay, a, base, k=0.6):
+    """把贴进去的人的颜色往周围画面靠（每个通道的均值和反差），k 是靠拢的程度"""
+    import cv2
+    m = a > 0.5
+    if m.sum() < 50:
+        return lay
+    ring = cv2.dilate(m.astype(np.uint8), np.ones((61, 61), np.uint8)).astype(bool) & ~m
+    out = lay.copy()
+    for c in range(3):
+        mu_p, sd_p = lay[..., c][m].mean(), lay[..., c][m].std() + 1e-3
+        mu_b, sd_b = base[..., c][ring].mean(), base[..., c][ring].std() + 1e-3
+        mu = mu_p + (mu_b - mu_p) * k * 0.5          # 均值只靠一半，免得人整个变成背景色
+        sd = sd_p * (1 + (sd_b / sd_p - 1) * k * 0.5)
+        out[..., c] = (lay[..., c] - mu_p) / sd_p * sd + mu
+    return np.clip(out, 0, 255)
 
 
 def paste_person(base, aid_base, at, behind=(), aid_person="W7", _cache={}):
@@ -262,6 +288,7 @@ def paste_person(base, aid_base, at, behind=(), aid_person="W7", _cache={}):
     M = np.float32([[s, 0, at[0] * W - hx * s], [0, s, at[1] * H - hy * s]])
     lay = cv2.warpAffine(rgba, M, (W, H), flags=cv2.INTER_AREA, borderValue=(0, 0, 0, 0)).astype(np.float32)
     a = lay[..., 3:] / 255
+    lay[..., :3] = _match_color(lay[..., :3], a[..., 0], base)
     key = (aid_base, behind, base.shape)
     if key not in _cache:
         _cache[key] = fg_mask(aid_base, base.shape, behind)[..., None] if behind else 0.0

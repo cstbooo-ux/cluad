@@ -425,7 +425,8 @@ def main():
     if v is not None:
         amb = A.place(amb, v, at_)
         lines = [(5.2, 5.2 + len(v) / A.SR + 0.2, lines[0][2])]
-    r0, r1 = (0.5, 0.47, 0.95), (0.33, 0.33, 0.5)      # 前半段不动，PUSH0 后推向两个新郎
+    r0 = (0.5, 0.47, 0.95)                               # 前半段不动，PUSH0 后推向两个新郎
+    r1 = tuple(AS._meta_for("W6").get("push", (0.33, 0.33, 0.5)) if AS._meta_for("W6") else (0.33, 0.33, 0.5))
     rects = []
     for i in range(n):
         k = _ease((i / FPS - PUSH0) / (PUSH1 - PUSH0))

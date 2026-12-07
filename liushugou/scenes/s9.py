@@ -100,7 +100,15 @@ def main():
     for (a, b, sp, _) in timed:
         if sp == "小周":
             talking[int(a * FPS):int(b * FPS) + 1] = True
-    mseq = mouth_seq(env * talking, AS.mouth_order("N2", len(n2)), seed=92)
+    if AS.is_placeholder("N2"):
+        mseq = mouth_seq(env * talking, AS.mouth_order("N2", len(n2)), seed=92)
+    else:
+        # 真 GIF：第 1、0 帧脸还侧着（回头的过程），说话只用正对镜头的 5（闭嘴笑）、4、2（咧嘴）
+        mseq = mouth_seq(env * talking, [5, 4, 2], seed=92)
+        i0 = int(cut_n2 * FPS)
+        for j, f in enumerate([1] * 8 + [0] * 7 + [4] * 5):
+            if i0 + j < n_all:
+                mseq[i0 + j] = f
 
     last = None
     for i in range(n_all):
@@ -112,16 +120,18 @@ def main():
             rect = (0.5, 0.55 - 0.03 * k + bob, 0.8 - 0.2 * k)
             src, M = next(shot(n1a, 1, rect, seed=900 + i, shake=0.0))
             sway = 0.5 + 0.05 * np.sin(t * 1.7) + (0.03 * np.sin(t * 11) if walking else 0)
-            src = torch(src, SRC_W * sway, SRC_H * 0.6, 260, dark=ph_a)
+            src = torch(src, SRC_W * sway, SRC_H * 0.6, 260, amb=0.28 if ph_a else 0.62, dark=ph_a)
         elif t < cut_n2:                                         # N1b：手电扫向右边水田
             u = _ease_np((t - t_sweep) / 1.6)
             jit = 0.006 * np.sin(t * 23) + 0.004 * np.sin(t * 37)
             rect = (0.36 + 0.28 * u + jit, 0.55 + jit, 0.7)
             src, M = next(shot(n1b, 1, rect, seed=900 + i, shake=0.0))
-            src = torch(src, SRC_W * (0.5 + 0.03 * np.sin(t * 5)), SRC_H * 0.58, 230 + 30 * u, dark=ph_b)
+            src = torch(src, SRC_W * (0.5 + 0.03 * np.sin(t * 5)), SRC_H * 0.58, 230 + 30 * u,
+                        amb=0.28 if ph_b else 0.62, dark=ph_b)
         else:                                                    # N2：小周回头笑
             src, M = next(shot(n2[mseq[i]], 1, (0.5, 0.42, 0.9), seed=900 + i, shake=0.0))
-            src = torch(src, SRC_W * 0.5, SRC_H * 0.4, 300, amb=0.35, dark=AS.is_placeholder("N2"))
+            ph2 = AS.is_placeholder("N2")
+            src = torch(src, SRC_W * 0.5, SRC_H * 0.4, 300, amb=0.35 if ph2 else 0.7, dark=ph2)
         jx, jy = 3 * np.sin(t * 2.3) + 1.5 * np.sin(t * 7.1), 2 * np.sin(t * 1.9 + 1) + 1.2 * np.sin(t * 6.3)
         Mj = np.float32([[1, 0, jx], [0, 1, jy]])
         src = cv2.warpAffine(src, Mj, (SRC_W, SRC_H), borderMode=cv2.BORDER_REFLECT)

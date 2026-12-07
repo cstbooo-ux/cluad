@@ -68,11 +68,10 @@ def wormholes(img, seed, n=6):
     return img
 
 
-def make_page(cols, seed, ncols=10, chars=21):
+def make_page(cols, seed, ncols=10, chars=21, W=1300, H=1800, layers=False):
     """一个半叶：外框（文武边）+ 界栏 + 竖排文字。每条另起一列，超长自动换列。
-    返回图片和 {(条目号, 字号): (x, y)}"""
-    W, H = 1300, 1800
-    base = paper(W, H, seed)
+    返回图片和 {(条目号, 字号): (x, y)}；layers=True 时不画纸，返回 (墨迹层, 朱笔层) 代替图片"""
+    base = None if layers else paper(W, H, seed)
     ink = Image.new("L", (W, H), 0)          # 墨迹层：255 = 全黑
     red = Image.new("L", (W, H), 0)          # 朱笔圈点层
     d, dr = ImageDraw.Draw(ink), ImageDraw.Draw(red)
@@ -108,14 +107,54 @@ def make_page(cols, seed, ncols=10, chars=21):
     patchy = cv2.resize(rng.uniform(0.78, 1.0, (H // 18, W // 18)).astype(np.float32), (W, H))
     m = np.clip(m * patchy, 0, 0.93)[..., None]
     r = cv2.GaussianBlur(np.asarray(red).astype(np.float32) / 255, (0, 0), 1.0)[..., None] * 0.8
+    if layers:
+        return (m[..., 0], r[..., 0]), pos, (x0, y0, x1, y1, cw, ch)
     out = base * (1 - m) + np.array(INK, np.float32) * m
     out = out * (1 - r) + np.array([168, 40, 28], np.float32) * r
     out = wormholes(np.clip(out, 0, 255).astype(np.uint8), seed + 3)
     return out, pos, (x0, y0, x1, y1, cw, ch)
 
 
+# X1 真图（摊开的空白书）上两页的四个角（左上、右上、右下、左下），归一化
+X1_LEFT = [(0.077, 0.069), (0.44, 0.067), (0.445, 0.9), (0.05, 0.896)]
+X1_RIGHT = [(0.45, 0.063), (0.80, 0.069), (0.85, 0.904), (0.452, 0.904)]
+
+
+def book_photo_x1():
+    """有 X1 真图时：把墨迹和朱笔圈点按透视"印"到照片里的两页纸上"""
+    photo = AS.image("X1")
+    photo = cv2.resize(photo, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC).astype(np.float32)   # 推近时字还清楚
+    TH, TW = photo.shape[:2]
+    PW, PH = 1060, 1800                                   # 照片里的页面比较瘦长
+    out = photo
+    shade = cv2.GaussianBlur(photo.mean(2), (0, 0), 25) / 200.0     # 纸面明暗，墨色跟着变
+    key = None
+    for cols, seed, quad in ((LEFT_PAGE, 12, X1_LEFT), (RIGHT_PAGE, 11, X1_RIGHT)):
+        (m, r), pos, _ = make_page(cols, seed, W=PW, H=PH, layers=True)
+        src = np.float32([[0, 0], [PW, 0], [PW, PH], [0, PH]])
+        dst = np.float32([[x * TW, y * TH] for x, y in quad])
+        Mp = cv2.getPerspectiveTransform(src, dst)
+        mw = cv2.warpPerspective(m, Mp, (TW, TH), flags=cv2.INTER_AREA)[..., None]
+        rw = cv2.warpPerspective(r, Mp, (TW, TH), flags=cv2.INTER_AREA)[..., None]
+        ink = np.array(INK, np.float32) * np.clip(shade, 0.6, 1.3)[..., None]
+        out = out * (1 - mw * 0.95) + ink * mw * 0.95
+        out = out * (1 - rw) + np.array([168, 40, 28], np.float32) * np.clip(shade, 0.6, 1.2)[..., None] * rw
+        if cols is RIGHT_PAGE:
+            def to_photo(x, y, Mp=Mp):
+                v = Mp @ np.array([x, y, 1.0])
+                return v[0] / v[2] / TW, v[1] / v[2] / TH
+            key = [to_photo(*pos[(KEY_ENTRY, j)]) for j in range(len(RIGHT_PAGE[KEY_ENTRY][0]))]
+    out = cv2.GaussianBlur(out, (0, 0), 0.7)
+    out += np.random.default_rng(7).normal(0, 2.5, out.shape)
+    img = np.clip(out, 0, 255).astype(np.uint8)
+    ok, enc = cv2.imencode(".jpg", img[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return np.ascontiguousarray(cv2.imdecode(enc, cv2.IMREAD_COLOR)[..., ::-1]), key
+
+
 def book_photo():
     """左右两个半叶摊开在图书馆木桌上，用手机斜着拍"""
+    if not AS.is_placeholder("X1"):
+        return book_photo_x1()
     right, pos, geo = make_page(RIGHT_PAGE, 11)
     left, _, _ = make_page(LEFT_PAGE, 12)
     PH, PW = 1150, int(1150 * 1300 / 1800)
