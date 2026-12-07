@@ -228,8 +228,8 @@ def main():
         (4.5, (0.5, 0.52, 0.86), (0.5, 0.5, 0.8)),
         (5.0, (0.5, 0.5, 0.8), (photo[0], (title[1] + photo[1]) / 2, 0.42)),
         (7.5, (photo[0], (title[1] + photo[1]) / 2, 0.42), (body[0], body[1], 0.45)),
-        (3.5, (body[0], body[1], 0.45), (note[0], note[1], 0.4)),
-        (3.5, (note[0], note[1], 0.4), (note[0], note[1], 0.36)),
+        (3.5, (body[0], body[1], 0.45), (note[0], note[1], 0.5)),
+        (3.5, (note[0], note[1], 0.5), (note[0], note[1], 0.46)),      # 手写那一行要整句在画面里
     ]
     k_scale = SRC_W / OUT_SIZE[0]
     for (d, r0, r1) in moves:
@@ -242,10 +242,11 @@ def main():
     V = vhs_cam(72)
     s.sound(A.tape(sfx.wind(6.5, 72, 0.12) + sfx.cicadas(6.5, 73, 0.02), seed=72))
     n = s.n(6.5)
-    for i, (src, M) in enumerate(shot(AS.image("P2"), n, (0.5, 0.42, 0.7), (0.5, 0.5, 0.5), seed=72, shake=1.0)):
+    p2 = AS.image("P2")
+    for i, (src, M) in enumerate(shot(p2, n, (0.5, 0.42, 0.7), (0.5, 0.5, 0.5), seed=72, shake=1.0)):
         src = osd(src, "1994  8.23")
         tr = [0.95, 0.7, 0.4, 0.15][i] if i < 4 else 0.0
-        s.put(V.process(src, s.fi, tracking=tr))
+        s.put(bars(V.process(src, s.fi, tracking=tr), "P2", p2.shape, M))      # 启事上的照片也遮眼睛
     s.snow(0.5, seed=77)
     s.close()
 
