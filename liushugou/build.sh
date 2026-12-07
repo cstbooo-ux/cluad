@@ -26,7 +26,7 @@ render() {
 export -f render vo
 export A
 
-ALL="s0 s1 s2 s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
+ALL="s00 s0 s1 s2 s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
 TODO="${*:-$ALL}"
 if [ "$1" != "--join" ]; then
   echo "渲染：$TODO"
@@ -35,7 +35,7 @@ if [ "$1" != "--join" ]; then
 fi
 
 # 拼全片预览（顺序就是播放顺序）
-ORDER="s0 s1 s2_title s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
+ORDER="s00 s0 s1 s2_title s2_studio s25 s3 s4 s5 s6 s7 s8 s9 s10 s11"
 IN=""; FC=""; k=0
 for s in $ORDER; do
   IN="$IN -i out/$s.mp4"; FC="$FC[$k:v][$k:a]"; k=$((k+1))
