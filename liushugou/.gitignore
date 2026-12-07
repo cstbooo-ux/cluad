@@ -1,0 +1,7 @@
+# 可以重新生成的东西不进仓库（体积大）
+node_modules/
+build/
+out/
+fonts/*.ttf
+__pycache__/
+*.pyc

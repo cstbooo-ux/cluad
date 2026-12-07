@@ -1,0 +1,348 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  @font-face { font-family: NotoSans; src: url(/fonts/NotoSansSC.ttf); }
+  html,body{margin:0;background:#000;overflow:hidden}
+</style>
+<script type="importmap">
+{ "imports": { "three": "/node_modules/three/build/three.module.js",
+               "three/addons/": "/node_modules/three/examples/jsm/" } }
+</script>
+</head><body>
+<script type="module">
+// 段2.5：县台节目里的"电脑动画模拟"
+// A 段（0 ~ T.cutB）：柳树沟三维地形图，红点标出九次事发地点
+// B 段（T.cutB ~ 结束）：夜间第一人称，田坎上行走，人影从水田里站起来
+import * as THREE from 'three';
+
+const T = {
+  markers0: 6.0, markerGap: 0.75,   // 红点开始落下的时间与间隔
+  pushIn: 13.0, cutB: 17.0,          // A 段推近、切到 B 段
+  walkEnd: 26.0, rustle: 24.5,       // 停步、水田响动
+  turn0: 26.0, turn1: 28.0,          // 转向人影
+  rise0: 28.0, rise1: 31.5,          // 人影站起
+  tilt0: 33.5, tilt1: 35.5,          // 头慢慢歪
+  closer: 37.0,                      // 硬切：人影离得更近
+  end: 38.6,
+};
+window.TIMING = T;
+
+const W = 768, H = 576;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H); renderer.setPixelRatio(1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 1200);
+
+// ---------- 工具 ----------
+let seed = 20240607;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const clamp01 = x => Math.min(Math.max(x, 0), 1);
+const smooth = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+function vnoise(x, z) { // 简单值噪声
+  const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi;
+  const h = (a, b) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const u = xf * xf * (3 - 2 * xf), v = zf * zf * (3 - 2 * zf);
+  return lerp(lerp(h(xi, zi), h(xi + 1, zi), u), lerp(h(xi, zi + 1), h(xi + 1, zi + 1), u), v);
+}
+
+// ---------- 地形：南北走向的山谷，四面环山 ----------
+const VALLEY = 26;
+function height(x, z) {
+  const ax = Math.abs(x - 2), az = Math.abs(z);
+  let h = smooth((ax - VALLEY) / 45) * (34 + 16 * vnoise(x * 0.04, z * 0.04));
+  h += smooth((az - 60) / 40) * (30 + 12 * vnoise(x * 0.05 + 9, z * 0.05));
+  h += (vnoise(x * 0.08, z * 0.08) - 0.5) * 6 * smooth((ax - VALLEY + 6) / 20);
+  return h;
+}
+const terrGeo = new THREE.PlaneGeometry(320, 320, 64, 64);
+terrGeo.rotateX(-Math.PI / 2);
+{
+  const p = terrGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    p.setY(i, height(x, z) + (rnd() - 0.5) * 0.8 * clamp01(height(x, z) / 4));
+  }
+}
+const terr = terrGeo.toNonIndexed();
+terr.computeVertexNormals();
+{
+  const p = terr.attributes.position, n = p.count;
+  const col = new Float32Array(n * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < n; i += 3) {
+    const y = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
+    if (y < 0.8) c.setHex(0x8a7a52);            // 平地：泥土色（田坎）
+    else if (y < 14) c.setHex(0x3f6b34);         // 山坡：深绿
+    else if (y < 30) c.setHex(0x2e5428);
+    else c.setHex(0x6b6650);                     // 山顶：岩石
+    c.offsetHSL(0, 0, (rnd() - 0.5) * 0.06);
+    for (let k = 0; k < 3; k++) col.set([c.r, c.g, c.b], (i + k) * 3);
+  }
+  terr.setAttribute('color', new THREE.BufferAttribute(col, 3));
+}
+const terrMesh = new THREE.Mesh(terr, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+scene.add(terrMesh);
+
+// ---------- 水田格子 ----------
+const fields = new THREE.Group(); scene.add(fields);
+const fieldMats = [0x6f9a3a, 0x7ea844, 0x5f8a33, 0x8db04c].map(c => new THREE.MeshLambertMaterial({ color: c }));
+for (let x = -22; x < 26; x += 7.5) {
+  for (let z = -44; z < 44; z += 6.5) {
+    if (x < -2 && z > -24 && z < 14) continue; // 村子占的地方
+    const g = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 5.8), fieldMats[Math.floor(rnd() * 4)]);
+    g.rotation.x = -Math.PI / 2;
+    g.position.set(x + 3.4, 0.06, z + 3.0);
+    fields.add(g);
+  }
+}
+
+// ---------- 村子 ----------
+const village = new THREE.Group(); scene.add(village);
+const wallMat = new THREE.MeshLambertMaterial({ color: 0xd9cdb0, flatShading: true });
+const roofMat = new THREE.MeshLambertMaterial({ color: 0x3b3d45, flatShading: true });
+function house(x, z, rot, s = 1) {
+  const g = new THREE.Group();
+  const w = new THREE.Mesh(new THREE.BoxGeometry(5 * s, 2.6, 3.4 * s), wallMat);
+  w.position.y = 1.3; g.add(w);
+  const roofShape = new THREE.Shape([new THREE.Vector2(-2.1 * s, 0), new THREE.Vector2(2.1 * s, 0), new THREE.Vector2(0, 1.6)].map(v => v));
+  const r = new THREE.Mesh(new THREE.ExtrudeGeometry(roofShape, { depth: 5.6 * s, bevelEnabled: false }), roofMat);
+  r.rotation.y = Math.PI / 2; r.position.set(-2.8 * s, 2.6, 0); g.add(r);
+  g.position.set(x, 0, z); g.rotation.y = rot;
+  village.add(g);
+}
+for (let i = 0; i < 16; i++) house(-18 + rnd() * 14, -22 + rnd() * 34, (rnd() - 0.5) * 0.5, 0.8 + rnd() * 0.4);
+const bambooMat = new THREE.MeshLambertMaterial({ color: 0x24461f, flatShading: true });
+for (let i = 0; i < 26; i++) {
+  const b = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), bambooMat);
+  const x = -24 + rnd() * 22, z = -30 + rnd() * 50;
+  b.scale.set(2.2 + rnd(), 3.2 + rnd() * 2, 2.2 + rnd());
+  b.position.set(x, 2.6, z); b.rotation.y = rnd() * 6; village.add(b);
+}
+
+// ---------- 文字贴片 ----------
+function label(str, px, color = '#ffe14a', stroke = '#000') {
+  const c = document.createElement('canvas');
+  const g = c.getContext('2d');
+  g.font = `700 ${px}px NotoSans`;
+  const w = Math.ceil(g.measureText(str).width) + px; c.width = w; c.height = Math.ceil(px * 1.6);
+  g.font = `700 ${px}px NotoSans`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = px * 0.18; g.strokeStyle = stroke; g.lineJoin = 'round';
+  g.strokeText(str, w / 2, c.height / 2);
+  g.fillStyle = color; g.fillText(str, w / 2, c.height / 2);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true, sizeAttenuation: false }));
+  s.userData.aspect = w / c.height;
+  s.renderOrder = 10;
+  return s;
+}
+
+// ---------- 村东头水田高亮框 + 红点 ----------
+const EAST = { x0: 5, x1: 24, z0: -18, z1: 16 };
+const box = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(EAST.x0, 0.4, EAST.z0), new THREE.Vector3(EAST.x1, 0.4, EAST.z0),
+  new THREE.Vector3(EAST.x1, 0.4, EAST.z1), new THREE.Vector3(EAST.x0, 0.4, EAST.z1)]),
+  new THREE.LineBasicMaterial({ color: 0xffe14a, transparent: true, depthTest: false }));
+box.renderOrder = 9;
+scene.add(box);
+const DATES = ['6.12', '6.19', '6.30', '7.08', '7.15', '7.27', '8.03', '8.11', '8.16'];
+const SPOTS = [[9, 8], [17, 11], [12, -3], [20, -8], [15, 4], [8, -12], [21, 2], [13, -14], [18, -2]];
+const pinMat = new THREE.MeshLambertMaterial({ color: 0xff2a1a, emissive: 0x550800, flatShading: true });
+const pins = SPOTS.map(([x, z], i) => {
+  const g = new THREE.Group();
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.8, 6), pinMat);
+  cone.rotation.x = Math.PI; cone.position.y = 1.4; g.add(cone);
+  const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1.15, 0), pinMat);
+  ball.position.y = 3.2; g.add(ball);
+  const l = label(DATES[i], 44, '#ffffff');
+  l.scale.set(l.userData.aspect * 0.038, 0.038, 1); l.position.y = 5.4; g.add(l);
+  g.position.set(x, 0, z);
+  scene.add(g);
+  return g;
+});
+const lblVillage = label('柳树沟村', 64); scene.add(lblVillage);
+lblVillage.position.set(-11, 14, -6);
+const lblEast = label('村东头水田', 56); scene.add(lblEast);
+lblEast.position.set(14.5, 11, EAST.z1 + 2);
+
+// ---------- B 段：夜间水田 ----------
+const night = new THREE.Group(); scene.add(night);
+const PATH_X = 12.5;
+const path = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.3, 70),
+  new THREE.MeshLambertMaterial({ color: 0x6b5a3a, flatShading: true }));
+path.position.set(PATH_X, 0.15, 0); night.add(path);
+const water = new THREE.Mesh(new THREE.PlaneGeometry(60, 70),
+  new THREE.MeshPhongMaterial({ color: 0x0b1a24, specular: 0x8899aa, shininess: 120 }));
+water.rotation.x = -Math.PI / 2; water.position.set(PATH_X, 0.08, 0); night.add(water);
+// 稻子（实例化）
+const riceGeo = new THREE.ConeGeometry(0.075, 0.8, 3); riceGeo.translate(0, 0.4, 0);
+const riceMat = new THREE.MeshLambertMaterial({ color: 0x35521f, flatShading: true });
+const ricePos = [];
+for (let x = PATH_X - 14; x < PATH_X + 14; x += 0.32) {
+  for (let z = -26; z < 24; z += 0.32) {
+    if (Math.abs(x - PATH_X) < 0.75) continue;
+    ricePos.push([x + (rnd() - 0.5) * 0.12, z + (rnd() - 0.5) * 0.12, rnd() * 6.28, 0.8 + rnd() * 0.4]);
+  }
+}
+const rice = new THREE.InstancedMesh(riceGeo, riceMat, ricePos.length);
+night.add(rice);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(), _p = new THREE.Vector3();
+function setRice(t, cx, cz, amp) {
+  for (let i = 0; i < ricePos.length; i++) {
+    const [x, z, r, s] = ricePos[i];
+    const d = Math.hypot(x - cx, z - cz);
+    let tilt = 0.04 * Math.sin(t * 0.9 + x * 0.3 + z * 0.2);
+    if (amp > 0 && d < 3.5) tilt += amp * (1 - d / 3.5) * Math.sin(t * 13 + i);
+    _e.set(tilt, r, tilt * 0.6); _q.setFromEuler(_e);
+    _m.compose(_p.set(x, 0.05, z), _q, _s.set(1, s, 1));
+    rice.setMatrixAt(i, _m);
+  }
+  rice.instanceMatrix.needsUpdate = true;
+}
+// 远处农舍的窗光
+const farHouse = new THREE.Group(); night.add(farHouse);
+{
+  const w = new THREE.Mesh(new THREE.BoxGeometry(6, 3, 4), new THREE.MeshLambertMaterial({ color: 0x2a2a2a }));
+  w.position.y = 1.5; farHouse.add(w);
+  const win = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.7), new THREE.MeshBasicMaterial({ color: 0xffb04a }));
+  win.position.set(0, 1.6, 2.01); farHouse.add(win);
+  farHouse.position.set(PATH_X - 22, 0, -40); farHouse.rotation.y = 0.5;
+}
+
+// 人影：灰色低模假人（手臂稍长）
+const figMat = new THREE.MeshLambertMaterial({ color: 0x828282, flatShading: true });
+const fig = new THREE.Group(); night.add(fig);
+const body = new THREE.Group(); fig.add(body);
+{
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.66, 0.26), figMat); torso.position.y = 1.18; body.add(torso);
+  const hips = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 0.24), figMat); hips.position.y = 0.8; body.add(hips);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.12, 5), figMat); neck.position.y = 1.56; body.add(neck);
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 0), figMat);
+  head.scale.set(1, 1.25, 1.05);
+  const headPivot = new THREE.Group(); headPivot.position.y = 1.62; headPivot.add(head); head.position.y = 0.13;
+  body.add(headPivot); fig.userData.head = headPivot;
+  for (const sx of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.86, 5), figMat);
+    arm.position.set(sx * 0.29, 1.05, 0); body.add(arm);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.06, 0.8, 5), figMat);
+    leg.position.set(sx * 0.11, 0.4, 0); body.add(leg);
+  }
+}
+const FIG_A = new THREE.Vector3(PATH_X + 4.2, 0, -2.5);    // 站起来的位置
+const FIG_B = new THREE.Vector3(PATH_X + 0.95, 0, 3.6);   // 硬切后更近的位置
+
+// 灯光
+const hemi = new THREE.HemisphereLight(0xcfe2ff, 0x4a5a2a, 1.6); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff4e0, 1.6); sun.position.set(-60, 120, 80); scene.add(sun);
+const moon = new THREE.DirectionalLight(0x6f88c0, 0.25); moon.position.set(40, 60, -30); scene.add(moon);
+const torch = new THREE.SpotLight(0xfff1d0, 0, 45, 0.33, 0.55, 1.2);
+scene.add(torch); scene.add(torch.target);
+const winLight = new THREE.PointLight(0xffa040, 0, 25, 1.5); winLight.position.set(PATH_X - 21, 2, -37); scene.add(winLight);
+
+const DAY_BG = new THREE.Color(0x8fb0d6), NIGHT_BG = new THREE.Color(0x101a2e);
+
+window.ready = (async () => {
+  await document.fonts.load('700 40px NotoSans', '柳树沟村东头水田');
+  // 字体到位后重建文字贴片的纹理
+  [lblVillage, lblEast, ...pins.map(p => p.children[2])].forEach(s => {
+    const old = s.material.map.image; // 重新画一次
+  });
+})();
+
+// ---------- 摄像机路径 ----------
+function camA(t) {
+  // 从高处远景慢慢绕近村东头
+  const k1 = smooth(t / T.pushIn);
+  const k2 = smooth((t - T.pushIn) / (T.cutB - T.pushIn));
+  const p0 = new THREE.Vector3(-30, 175, 140), p1 = new THREE.Vector3(30, 52, 78), p2 = new THREE.Vector3(18, 16, 24);
+  const l0 = new THREE.Vector3(-4, 0, 0), l1 = new THREE.Vector3(12, 0, -2), l2 = new THREE.Vector3(14, 0, -2);
+  const pos = p0.clone().lerp(p1, k1).lerp(p2, k2);
+  const look = l0.clone().lerp(l1, k1).lerp(l2, k2);
+  camera.position.copy(pos); camera.lookAt(look);
+}
+let lastCamY = 0;
+function camB(t) {
+  const tb = t - T.cutB;
+  const walkDur = T.walkEnd - T.cutB;
+  const k = clamp01(tb / walkDur);
+  const z = lerp(18, 7, k - 0.08 * Math.sin(k * Math.PI)); // 开始快一点、结束慢一点
+  const walking = t < T.walkEnd ? 1 : Math.max(0, 1 - (t - T.walkEnd) * 2);
+  const bob = 0.035 * Math.sin(tb * 2 * Math.PI * 0.9) * walking;
+  const sway = 0.02 * Math.sin(tb * Math.PI * 0.9) * walking;
+  camera.position.set(PATH_X + sway, 1.58 + bob, z);
+  // 视线：先看前方路面，再转向人影
+  const ahead = new THREE.Vector3(PATH_X + 0.3, 0.9, z - 10);
+  const target = FIG_A.clone(); target.y = 1.2;
+  const kt = smooth((t - T.turn0) / (T.turn1 - T.turn0));
+  const look = ahead.lerp(target, kt * 0.85);
+  if (t >= T.closer) { // 硬切：同一个机位，人影更近
+    look.copy(new THREE.Vector3(FIG_B.x, 1.25, FIG_B.z));
+  }
+  camera.lookAt(look);
+  // 手电跟随
+  torch.position.copy(camera.position).add(new THREE.Vector3(0.15, -0.25, 0));
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  torch.target.position.copy(camera.position).addScaledVector(dir, 10).add(new THREE.Vector3(0, -1.2 + 0.6 * kt, 0));
+}
+
+window.renderAt = (t) => {
+  const isB = t >= T.cutB;
+  // ---- 场景切换
+  scene.background = isB ? NIGHT_BG : DAY_BG;
+  scene.fog = isB ? new THREE.FogExp2(0x070b14, 0.022) : new THREE.Fog(0x9fb6cf, 200, 480);
+  hemi.intensity = isB ? 0.12 : 1.6;
+  hemi.color.setHex(isB ? 0x334466 : 0xcfe2ff);
+  sun.intensity = isB ? 0 : 1.6;
+  moon.intensity = isB ? 0.6 : 0;
+  torch.intensity = isB ? 55 : 0;
+  winLight.intensity = isB ? 6 : 0;
+  night.visible = isB;
+  fields.visible = !isB;
+  village.visible = !isB;
+  box.visible = !isB && t > 4.5;
+  box.material.opacity = 0.5 + 0.5 * Math.sin(t * 6);
+  lblVillage.visible = !isB && t > 1.5;
+  lblEast.visible = !isB && t > 4.5;
+  const lsz = 0.075;
+  lblVillage.scale.set(lblVillage.userData.aspect * lsz, lsz, 1);
+  lblEast.scale.set(lblEast.userData.aspect * lsz * 0.9, lsz * 0.9, 1);
+
+  pins.forEach((p, i) => {
+    const t0 = T.markers0 + i * T.markerGap;
+    const k = clamp01((t - t0) / 0.45);
+    p.visible = !isB && t >= t0;
+    const bounce = k < 1 ? (1 - k * k) * 28 : 0;
+    const settle = t - t0 - 0.45;
+    p.position.y = bounce + (settle > 0 ? 0.9 * Math.exp(-settle * 8) * Math.abs(Math.sin(settle * 14)) : 0);
+  });
+
+  if (!isB) {
+    camA(t);
+    terrMesh.visible = true;
+  } else {
+    camB(t);
+    // 人影
+    const kr = smooth((t - T.rise0) / (T.rise1 - T.rise0));
+    if (t < T.closer) {
+      fig.position.set(FIG_A.x, lerp(-1.95, 0, kr), FIG_A.z);
+    } else {
+      fig.position.copy(FIG_B);
+    }
+    fig.lookAt(camera.position.x, fig.position.y, camera.position.z);
+    const tilt = smooth((t - T.tilt0) / (T.tilt1 - T.tilt0)) * 0.42;
+    fig.userData.head.rotation.z = tilt;
+    fig.visible = t >= T.rise0 - 0.1;
+    // 稻子：响动 + 站起来时被拨开
+    let amp = 0;
+    if (t > T.rustle && t < T.rise1 + 0.5) amp = 0.12 * Math.sin(clamp01((t - T.rustle) / 1.2) * Math.PI) + 0.18 * (t > T.rise0 ? Math.sin(clamp01((t - T.rise0) / (T.rise1 - T.rise0 + 0.5)) * Math.PI) : 0);
+    setRice(t, FIG_A.x, FIG_A.z, amp);
+  }
+
+  if (t >= T.end) { renderer.setClearColor(0x000000); renderer.clear(); return renderer.domElement.toDataURL('image/png'); }
+  renderer.render(scene, camera);
+  return renderer.domElement.toDataURL('image/png');
+};
+</script>
+</body></html>

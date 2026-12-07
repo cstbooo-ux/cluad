@@ -1,0 +1,260 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  @font-face { font-family: NotoSerif; src: url(/fonts/NotoSerifSC.ttf); }
+  html,body{margin:0;background:#000;overflow:hidden}
+</style>
+<script type="importmap">
+{ "imports": { "three": "/node_modules/three/build/three.module.js",
+               "three/addons/": "/node_modules/three/examples/jsm/" } }
+</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
+import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
+
+const W = 768, H = 576;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H);
+renderer.setPixelRatio(1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 500);
+camera.position.set(0, 0, 30);
+
+// ---------- 背景：深蓝径向渐变 + 漩涡光 ----------
+const bgMat = new THREE.ShaderMaterial({
+  uniforms: { uT: { value: 0 } },
+  depthWrite: false,
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.999,1.0); }`,
+  fragmentShader: `
+    varying vec2 vUv; uniform float uT;
+    void main(){
+      vec2 p = (vUv-0.5)*vec2(1.333,1.0);
+      float r = length(p);
+      float a = atan(p.y,p.x);
+      vec3 c = mix(vec3(0.05,0.12,0.45), vec3(0.0,0.01,0.08), smoothstep(0.0,0.85,r));
+      // 旋转的光带（90年代片头常见）
+      float sw = sin(a*6.0 + r*9.0 - uT*1.6);
+      c += vec3(0.10,0.18,0.55) * smoothstep(0.55,1.0,sw) * smoothstep(0.9,0.1,r) * 0.55;
+      float sw2 = sin(a*3.0 - r*5.0 + uT*0.9);
+      c += vec3(0.35,0.25,0.05) * smoothstep(0.8,1.0,sw2) * smoothstep(0.8,0.2,r) * 0.25;
+      gl_FragColor = vec4(c,1.0);
+    }`
+});
+const bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMat);
+bg.frustumCulled = false; bg.renderOrder = -10;
+scene.add(bg);
+
+// ---------- 星空 ----------
+const rng = (() => { let s = 12345; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+const NS = 700;
+const starPos = new Float32Array(NS * 3);
+for (let i = 0; i < NS; i++) {
+  starPos[i * 3] = (rng() - 0.5) * 160;
+  starPos[i * 3 + 1] = (rng() - 0.5) * 120;
+  starPos[i * 3 + 2] = -rng() * 200;
+}
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: 0.45, sizeAttenuation: true }));
+scene.add(stars);
+const starBase = starPos.slice();
+
+// ---------- 金色光环 ----------
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc84a, transparent: true, opacity: 0.35,
+  blending: THREE.AdditiveBlending, depthWrite: false });
+const rings = [];
+for (let i = 0; i < 3; i++) {
+  const r = new THREE.Mesh(new THREE.TorusGeometry(13 + i * 2.2, 0.06, 6, 120), ringMat);
+  r.position.z = -12;
+  scene.add(r); rings.push(r);
+}
+
+// ---------- 灯光 ----------
+scene.add(new THREE.AmbientLight(0x404050, 1.0));
+const key = new THREE.DirectionalLight(0xfff2d0, 2.2);
+key.position.set(-6, 8, 20);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x6080ff, 0.8);
+fill.position.set(10, -6, 10);
+scene.add(fill);
+const sweep = new THREE.PointLight(0xffffff, 0, 30, 1.2);
+scene.add(sweep);
+
+// ---------- 镜头光晕贴图 ----------
+function glowTex(inner, outer, size = 256) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grd.addColorStop(0, inner); grd.addColorStop(0.25, outer); grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd; g.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(c);
+}
+function ringTex(size = 256) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(size / 2, size / 2, size * 0.32, size / 2, size / 2, size / 2);
+  grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.5, 'rgba(120,200,255,0.35)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd; g.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(c);
+}
+const flareLight = new THREE.PointLight(0xffffff, 0, 1);
+const flare = new Lensflare();
+flare.addElement(new LensflareElement(glowTex('rgba(255,255,255,1)', 'rgba(255,210,120,0.5)'), 260, 0));
+flare.addElement(new LensflareElement(ringTex(), 90, 0.4));
+flare.addElement(new LensflareElement(glowTex('rgba(160,255,200,0.5)', 'rgba(60,160,255,0.2)', 64), 50, 0.6));
+flare.addElement(new LensflareElement(ringTex(), 140, 0.85));
+flare.addElement(new LensflareElement(glowTex('rgba(255,160,80,0.5)', 'rgba(255,80,40,0.15)', 64), 70, 1.0));
+flareLight.add(flare);
+scene.add(flareLight);
+flareLight.visible = false;
+
+// ---------- 三维金字 ----------
+const title = new THREE.Group();
+scene.add(title);
+const chars = [];
+const goldFront = new THREE.MeshPhongMaterial({ color: 0xf2c14e, specular: 0xfff6d0, shininess: 90, emissive: 0x2a1800 });
+const goldSide = new THREE.MeshPhongMaterial({ color: 0x9a6512, specular: 0xffd080, shininess: 50, emissive: 0x140800 });
+
+// 拼音副标题
+function textPlane(str, fontPx, w, h, color) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.font = `700 ${fontPx}px NotoSerif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const grd = g.createLinearGradient(0, h * 0.2, 0, h * 0.8);
+  grd.addColorStop(0, '#fff3c0'); grd.addColorStop(0.5, color); grd.addColorStop(1, '#8a5a10');
+  g.fillStyle = grd;
+  if ('letterSpacing' in g) g.letterSpacing = `${Math.round(fontPx * 0.45)}px`;
+  g.fillText(str, w / 2, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w / 60, h / 60),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+  return m;
+}
+let pinyin;
+
+const ease = x => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
+const clamp01 = x => Math.min(Math.max(x, 0), 1);
+
+window.ready = (async () => {
+  await document.fonts.load('700 40px NotoSerif', 'XIANG');
+  const data = await (await fetch('/build/glyphs_title.json')).json();
+  const loader = new SVGLoader();
+  const CW = 5.4;
+  const S = CW / data.upm; // 每个字约 CW 单位宽
+  const text = '乡土奇闻';
+  const gap = 0.55;
+  const totalW = text.length * CW + (text.length - 1) * gap;
+  [...text].forEach((ch, i) => {
+    const g = data.glyphs[ch];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${g.d}"/></svg>`;
+    const parsed = loader.parse(svg);
+    const shapes = [];
+    parsed.paths.forEach(p => SVGLoader.createShapes(p).forEach(s => shapes.push(s)));
+    const geo = new THREE.ExtrudeGeometry(shapes, {
+      depth: 160, bevelEnabled: true, bevelThickness: 22, bevelSize: 12, bevelSegments: 2, curveSegments: 6
+    });
+    geo.scale(S, S, S);
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    geo.translate(-(bb.min.x + bb.max.x) / 2, -(bb.min.y + bb.max.y) / 2, -(bb.min.z + bb.max.z) / 2);
+    const mesh = new THREE.Mesh(geo, [goldFront, goldSide]);
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    holder.userData.finalX = -totalW / 2 + CW / 2 + i * (CW + gap);
+    title.add(holder);
+    chars.push(holder);
+  });
+  pinyin = textPlane('XIANG TU QI WEN', 64, 1200, 110, '#f0c050');
+  pinyin.position.set(0, -4.9, 0.5);
+  title.add(pinyin);
+})();
+
+// 时间表（秒）
+const FLY = [0.8, 1.4, 2.0, 2.6]; // 每个字开始飞入
+const FLY_DUR = 1.0;
+const IMPACT = 3.6;
+
+window.renderAt = (t) => {
+  bgMat.uniforms.uT.value = t;
+  // 星空缓慢推进
+  const pos = starGeo.attributes.position.array;
+  for (let i = 0; i < NS; i++) {
+    let z = starBase[i * 3 + 2] + t * 18;
+    z = ((z + 200) % 200) - 200;
+    pos[i * 3 + 2] = z;
+  }
+  starGeo.attributes.position.needsUpdate = true;
+  rings.forEach((r, i) => {
+    r.rotation.x = 1.1 + 0.2 * i + t * 0.15;
+    r.rotation.y = t * (0.35 + 0.12 * i) * (i % 2 ? -1 : 1);
+    r.material.opacity = 0.35 * clamp01(t / 1.5);
+  });
+
+  chars.forEach((c, i) => {
+    const k = ease((t - FLY[i]) / FLY_DUR);
+    const raw = clamp01((t - FLY[i]) / FLY_DUR);
+    c.visible = t >= FLY[i];
+    // 从远处旋转飞入
+    const fromX = (i - 1.5) * 18, fromY = (i % 2 ? -1 : 1) * 10, fromZ = -140;
+    c.position.set(fromX + (c.userData.finalX - fromX) * k, fromY * (1 - k), fromZ * (1 - k));
+    c.rotation.y = (1 - k) * Math.PI * 4 * (i % 2 ? -1 : 1);
+    c.rotation.x = (1 - k) * 0.8;
+    c.scale.setScalar(1);
+  });
+
+  // 落定后的整体冲击和缓慢摆动
+  const imp = t - IMPACT;
+  const pulse = imp > 0 ? 1 + 0.07 * Math.exp(-imp * 6) * Math.cos(imp * 18) : 1;
+  title.scale.setScalar(pulse);
+  title.rotation.y = t > IMPACT ? 0.13 * Math.sin((t - IMPACT) * 0.55) : 0;
+  title.rotation.x = t > IMPACT ? 0.05 * Math.sin((t - IMPACT) * 0.4) : 0;
+  title.position.y = 0.6;
+
+  // 高光扫过
+  const sw = (t - 4.3) / 1.6;
+  if (sw > 0 && sw < 1) {
+    sweep.intensity = 260 * Math.sin(sw * Math.PI);
+    sweep.position.set(-14 + 28 * sw, 1.5, 5);
+  } else sweep.intensity = 0;
+
+  // 光晕
+  const fl = (t - 4.0) / 3.2;
+  if (fl > 0 && fl < 1) {
+    flareLight.visible = true;
+    flareLight.position.set(-16 + 32 * fl, 3.5 - 1.5 * fl, 4);
+  } else flareLight.visible = false;
+
+  // 拼音
+  if (pinyin) {
+    pinyin.material.opacity = clamp01((t - 4.6) / 0.8);
+    pinyin.visible = t > 4.6;
+  }
+
+  // 冲击闪白
+  renderer.setClearColor(0x000000);
+  renderer.render(scene, camera);
+
+  // 结尾淡出：用 CSS 不行（toDataURL 只取 canvas），所以叠一层黑色全屏四边形
+  const fadeOut = clamp01((t - 10.6) / 1.0);
+  const flash = imp > 0 ? Math.exp(-imp * 8) * 0.7 : 0;
+  if (fadeOut > 0 || flash > 0.01) {
+    overlayMat.color.set(flash > fadeOut ? 0xffffff : 0x000000);
+    overlayMat.opacity = Math.max(fadeOut, flash);
+    renderer.autoClear = false;
+    renderer.render(overlayScene, overlayCam);
+    renderer.autoClear = true;
+  }
+  return renderer.domElement.toDataURL('image/png');
+};
+
+const overlayScene = new THREE.Scene();
+const overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const overlayMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false });
+overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
+</script>
+</body></html>
