@@ -490,6 +490,28 @@ def role_files(name, speakers):
     return out
 
 
+def _stretch_pauses(vo, spans, lines, gap):
+    """剧本里要求「这句前面停很久」的地方，录音里停得不够长就补上静音（录的人正常停一秒就行）"""
+    out, new_spans, shift, prev = [], [], 0.0, 0
+    for i, ((a, b), ln) in enumerate(zip(spans, lines)):
+        pre = ln[2] if len(ln) > 2 else 0.0
+        if i == 0 and pre > a:                                          # 第一句前面也要停：开头补静音
+            out.append(np.zeros(int((pre - a) * A.SR), np.float32))
+            shift += pre - a
+        elif i > 0 and pre > 0:
+            want = gap + pre
+            have = a - spans[i - 1][1]
+            if want > have:
+                cut = int((spans[i - 1][1] + have / 2) * A.SR)          # 在两句中间插静音
+                out.append(vo[prev:cut])
+                out.append(np.zeros(int((want - have) * A.SR), np.float32))
+                prev = cut
+                shift += want - have
+        new_spans.append((a + shift, b + shift))
+    out.append(vo[prev:])
+    return np.concatenate(out), new_spans
+
+
 def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
     """有配音就用配音（按停顿对齐字幕），没有就用占位人声 + 按字数估的时间。
     配音可以是一个文件录全部（名字.*），也可以每个角色各录各的（名字_角色.*，只录自己的台词，
@@ -501,6 +523,8 @@ def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
     if p:
         vo = A.load(p)
         spans = align(vo, len(lines))
+        if any(len(ln) > 2 and ln[2] > 0 for ln in lines):
+            vo, spans = _stretch_pauses(vo, spans, lines, gap)
         timed = [(start + a, start + b, ln[0], ln[1]) for (a, b), ln in zip(spans, lines)]
         vo = VC.by_lines(vo, timed, start)
         return A.place(A.silence(0), vo, start), timed, start + len(vo) / A.SR
