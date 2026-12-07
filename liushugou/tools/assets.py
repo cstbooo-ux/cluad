@@ -68,6 +68,9 @@ REG = {
     "E2": ("村子夜景（可选）", "photo", []),
 }
 
+# 没有专门的图时先借用已有的真图（例如段10 主持人近景先用段2 的主持人 GIF 推近）
+FALLBACK = {"H2": "host", "H3": "host", "E1": "s1_喇叭", "E2": "s1_村子全景"}
+
 MOUTH_OPEN = [0.04, 0.14, 0.24, 0.32, 0.2, 0.09]   # 占位 GIF 每帧的张嘴程度
 TURN_IDS = {"S3-3"}                               # 占位时做成"转头"的 GIF
 
@@ -77,13 +80,24 @@ def _turn(i):
 PH_SIZE = (1200, 900)
 
 
-def find(aid):
+def _find_own(aid):
     for ext in ("gif", "png", "jpg", "jpeg", "webp"):
         hits = sorted(glob.glob(os.path.join(IMG_DIR, f"{aid}_*.{ext}")) +
                       glob.glob(os.path.join(IMG_DIR, f"{aid}.{ext}")))
         if hits:
             return hits[0]
     return None
+
+
+def find(aid):
+    return _find_own(aid) or (_find_own(FALLBACK[aid]) if aid in FALLBACK else None)
+
+
+def _meta_for(aid):
+    m = _meta()
+    if _find_own(aid) is None and aid in FALLBACK:
+        return m.get(FALLBACK[aid])
+    return m.get(aid)
 
 
 def _meta():
@@ -125,6 +139,11 @@ def is_placeholder(aid):
     return find(aid) is None
 
 
+def is_fallback(aid):
+    """现在用的是借来的图（不是这个编号自己的图）"""
+    return _find_own(aid) is None and find(aid) is not None
+
+
 def image(aid):
     """单张图（GIF 取第一帧），RGB uint8"""
     p = find(aid)
@@ -147,7 +166,7 @@ def frames(aid, turn=None):
 
 def eyes(aid, frame=None):
     """遮挡条列表 [(cx, cy, w, h, 角度)]，归一化坐标。meta 里有 eyes_frames 时按帧取"""
-    m = _meta().get(aid)
+    m = _meta_for(aid)
     if find(aid) is not None:
         if m and frame is not None and "eyes_frames" in m:
             return [tuple(e) for e in m["eyes_frames"][frame]]
@@ -258,7 +277,7 @@ def paste_person(base, aid_base, at, behind=(), aid_person="W7", _cache={}):
 
 def mouth_order(aid, n):
     """帧号按嘴张开程度从小到大排列"""
-    m = _meta().get(aid, {})
+    m = _meta_for(aid) or {}
     if find(aid) is not None:
         return m.get("mouth_order", list(range(n)))
     return list(np.argsort(MOUTH_OPEN[:n]))

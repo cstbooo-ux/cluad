@@ -24,7 +24,7 @@ def blue_screen(show_play=True, counter=None):
     return to_np(img)
 
 
-def ebu_bars():
+def ebu_bars(s="回音县电视台"):
     cols = [(191, 191, 191), (191, 191, 0), (0, 191, 191), (0, 191, 0),
             (191, 0, 191), (191, 0, 0), (0, 0, 191), (0, 0, 0)]
     img = Image.new("RGB", (SRC_W, SRC_H))
@@ -34,7 +34,6 @@ def ebu_bars():
         d.rectangle([round(i * bw), 0, round((i + 1) * bw), SRC_H], fill=c)
     # 台标框
     f = font("sans", 40, 700)
-    s = "回音县电视台"
     w, h, _ = text_size(d, s, f)
     bx0, by0 = (SRC_W - w) / 2 - 26, 150
     d.rectangle([bx0, by0, bx0 + w + 52, by0 + h + 40], fill=(0, 0, 0))

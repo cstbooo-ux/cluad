@@ -173,7 +173,7 @@ def bars(out, aid, img_shape, M, fake=(), skip=(), frame=None, extra=()):
     sy = np.hypot(M[0, 1], M[1, 1])
     ang = np.degrees(np.arctan2(M[1, 0], M[0, 0]))
     kx, ky = out.shape[1] / SRC_W, out.shape[0] / SRC_H
-    items = [(e, j in fake) for j, e in enumerate(AS.eyes(aid, frame)) if j not in skip]
+    items = [(e, j in fake) for j, e in enumerate(AS.eyes(aid, frame) if aid else []) if j not in skip]
     items += [(e[:5], bool(e[5])) for e in extra]
     for (cx, cy, w, h, a), is_fake in items:
         p = M[:2] @ np.array([cx * W, cy * H, 1.0])
@@ -306,7 +306,7 @@ def lower_third(src, title, name, alpha=1.0):
 def chunks(text, maxlen=16):
     """把一句台词按标点切成适合字幕的小段"""
     import re
-    parts = [p for p in re.split(r"(?<=[，。？！；])", text) if p.strip()]
+    parts = [p for p in re.split(r"(?<=[，。？！；：])", text) if p.strip()]
     out = []
     for p in parts:
         while len(p) > maxlen:
@@ -327,25 +327,53 @@ def sub_at(timed, t):
     return None, None
 
 
+def audio_env(y, n):
+    """配音的音量包络，每帧一个值（0~1），用来对口型"""
+    hop = A.SR / FPS
+    e = np.array([np.sqrt(np.mean(y[int(i * hop):int((i + 1) * hop)] ** 2) + 1e-12) for i in range(n)])
+    e = e / (np.percentile(e, 98) + 1e-9)
+    return np.clip(e, 0, 1)
+
+
 def _talk(self, aid, vhs, lines, on=(), rect=(0.5, 0.45, 0.95), rect_end=None, lower=None,
           lower_range=(0.8, 5.5), fake=(), sub="tv", osd_date=None, osd_time=None, head=0.5, tail=0.7,
-          shake=0.5, seed=0, amb=None, seq=None, extra=0.0, prefix=()):
+          shake=0.5, seed=0, amb=None, seq=None, extra=0.0, prefix=(), vo=None, f0=125.0, voice_fx=None):
     """
     人物说话镜头。lines=[(说话人, 台词)]；on=画面里会动嘴的说话人；
     sub: "tv"=节目字幕（做旧前）, "up"=上传者字幕（做旧后）, None=不加
     prefix: 这些说话人的字幕前面加"某某："（画外音时用）
     extra: 说完以后再停多久（例如盯着镜头笑）
+    vo: 配音文件名（assets/audio/ 下，不带扩展名）。有文件就用真配音、按音量对口型、按停顿对字幕；
+        没有文件就用占位人声。vo=None 时不出人声。f0: 占位人声音高（可以是 {说话人: 音高}）
+    voice_fx: 人声要过的效果（例如 A.tv、A.tape），默认不处理
     返回排好的台词时间表（相对本镜头开始）
     """
     frames = AS.frames(aid)
     order = AS.mouth_order(aid, len(frames))
-    timed = lay_lines(lines, start=head)
-    dur = (timed[-1][1] if timed else head) + tail + extra
+    voice = None
+    if vo:
+        voice, timed, vend = voice_track(vo, lines, start=head, babble_seed=seed * 10 + 3, f0=f0)
+        dur = vend + tail + extra
+    else:
+        timed = lay_lines(lines, start=head)
+        dur = (timed[-1][1] if timed else head) + tail + extra
     n = self.n(dur)
-    if seq is None:
+    if voice is not None:                 # 按（真的或占位的）人声音量对口型，只在画面里的人说话时动嘴
+        env = audio_env(A.place(A.silence(dur), voice, 0), n)
+        talking = np.zeros(n, bool)
+        for (a, b, s_, _) in timed:
+            if s_ in on:
+                talking[int(a * FPS):int(b * FPS) + 1] = True
+        env = env * talking[:n]
+    else:
         env = speech_env([(a, b) for (a, b, s_, _) in timed if s_ in on], n, seed=seed + 7)
+    if callable(seq):                     # 自定义：seq(台词时间表, 帧数, 音量) -> 每帧用哪张
+        seq = seq(timed, n, env)
+    elif seq is None:
         seq = mouth_seq(env, order, seed=seed)
     t_start = self.t
+    if voice is not None:
+        self.sound(voice_fx(voice) if voice_fx else voice)
     if amb is not None:
         self.sound(amb(dur))
     for i, (src, M) in enumerate(shot(frames, n, rect, rect_end, seed=seed, shake=shake, seq=seq)):
@@ -372,8 +400,9 @@ def _talk(self, aid, vhs, lines, on=(), rect=(0.5, 0.45, 0.95), rect_end=None, l
 Seg.talk = _talk
 
 
-def photo_shot(img, n, r0, r1=None, size=OUT_SIZE):
-    """上传者那一层的照片：干净、不晃、直接按输出分辨率取景（慢推慢移）"""
+def photo_shot(img, n, r0, r1=None, size=OUT_SIZE, with_m=False):
+    """上传者那一层的照片：干净、不晃、直接按输出分辨率取景（慢推慢移）。
+    with_m=True 时返回 (画面, M)，M 把照片坐标换到输出画面（像素）"""
     r1 = r1 or r0
     H, W = img.shape[:2]
     for i in range(n):
@@ -383,8 +412,9 @@ def photo_shot(img, n, r0, r1=None, size=OUT_SIZE):
         w = np.exp(np.log(r0[2] * W) + (np.log(r1[2] * W) - np.log(r0[2] * W)) * k)
         s = size[0] / w
         M = np.float32([[s, 0, size[0] / 2 - cx * s], [0, s, size[1] / 2 - cy * s]])
-        yield cv2.warpAffine(img, M, size, flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
-                             borderMode=cv2.BORDER_REFLECT)
+        fr = cv2.warpAffine(img, M, size, flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
+                            borderMode=cv2.BORDER_REFLECT)
+        yield (fr, M) if with_m else fr
 
 
 # ---------------- 配音 ----------------
@@ -431,7 +461,8 @@ def vo_file(name):
 
 def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
     """有配音就用配音（按停顿对齐字幕），没有就用占位人声 + 按字数估的时间。
-    lines: [(说话人, 台词[, 句前额外停顿])]。返回 (音频, [(t0, t1, 说话人, 台词)], 总长)"""
+    lines: [(说话人, 台词[, 句前额外停顿])]；f0: 占位人声音高，可以是 {说话人: 音高}。
+    返回 (音频, [(t0, t1, 说话人, 台词)], 总长)"""
     from tools import sfx
     p = vo_file(name)
     if p:
@@ -441,5 +472,9 @@ def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
         return A.place(A.silence(0), vo, start), timed, start + len(vo) / A.SR
     timed = lay_lines(lines, start=start, gap=gap)
     end = timed[-1][1] + 0.3
-    y = sfx.babble([(a, b) for (a, b, _, _) in timed], end, seed=babble_seed, f0=f0)
+    f0s = f0 if isinstance(f0, dict) else {}
+    y = A.silence(end)
+    for k, spk in enumerate(dict.fromkeys(sp for (_, _, sp, _) in timed)):
+        iv = [(a, b) for (a, b, sp, _) in timed if sp == spk]
+        y = y + sfx.babble(iv, end, seed=babble_seed + k, f0=f0s.get(spk, f0 if not f0s else 125.0))[:len(y)]
     return y, timed, end

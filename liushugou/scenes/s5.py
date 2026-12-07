@@ -24,6 +24,24 @@ GOLD_TOP, GOLD_BOT = (255, 246, 190), (214, 140, 30)
 DOUBLE_AT = {"W6": ((0.262, 0.175, 0.058), (0,)), "W8": ((0.938, 0.205, 0.036), (7,))}
 
 
+def party(d, seed, amp):
+    """坝坝宴的人声：有划拳录音（assets/audio/s5_划拳.*）就用录音（循环截取），没有就用合成的嘈杂声"""
+    p = vo_file("s5_划拳")
+    if not p:
+        return sfx.crowd(d, seed, amp)
+    x = A.load(p)
+    n = int(d * A.SR)
+    off = int(np.random.default_rng(seed).uniform(0, max(1, len(x) - n))) if len(x) > n else 0
+    y = np.tile(x, n // len(x) + 2)[off:off + n]
+    return A.normalize(y, amp * 2.2) + sfx.crowd(d, seed, amp * 0.3)
+
+
+def voice_at(name, at, gain=1.0):
+    """单句配音：有文件就放在 at 秒，没有返回空"""
+    p = vo_file(name)
+    return (A.load(p) * gain, at) if p else (None, at)
+
+
 def double_at(aid):
     m = AS._meta().get(aid, {})
     at, behind = DOUBLE_AT[aid]
@@ -379,7 +397,7 @@ def main():
     w5 = AS.frames("W5")
     n = s.n(8.0)
     seq = [(i // 3) % len(w5) for i in range(n)]
-    amb = sfx.crowd(8.0, 51, 0.22)
+    amb = party(8.0, 51, 0.22)
     for k in range(8):
         amb = A.place(amb, sfx.clink(51 + k, 0.08), 0.4 + k * 0.93)
     s.sound(A.tape(amb, seed=51))
@@ -397,12 +415,16 @@ def main():
     APPEAR, PUSH0, PUSH1, D6 = 3.0, 7.2, 11.6, 12.4
     n = s.n(D6)
     seq = [(i // 3) % len(w6) for i in range(n)]
-    amb = sfx.crowd(D6, 61, 0.2)
+    amb = party(D6, 61, 0.2)
     for tt in (0.7, 1.0, 1.25, 1.6):
         amb = A.place(amb, sfx.clink(int(tt * 10), 0.14), tt)
     amb[int(APPEAR * A.SR):int((APPEAR + 0.12) * A.SR)] *= 0.15     # 跳帧那一下声音也断一下
     s.sound(A.tape(amb, seed=61))
     lines = [(5.2, 6.6, "录像师：新郎官，笑一个！")]
+    v, at_ = voice_at("s5_录像师", 5.2, 1.3)          # 录像师离麦克风最近，声音最大
+    if v is not None:
+        amb = A.place(amb, v, at_)
+        lines = [(5.2, 5.2 + len(v) / A.SR + 0.2, lines[0][2])]
     r0, r1 = (0.5, 0.47, 0.95), (0.33, 0.33, 0.5)      # 前半段不动，PUSH0 后推向两个新郎
     rects = []
     for i in range(n):
@@ -431,7 +453,11 @@ def main():
     ex8 = [e + (True,) for e in deyes8]
     FLASH, D8 = 4.2, 7.6
     n = s.n(D8)
-    s.sound(A.tape(sfx.crowd(FLASH, 71, 0.1) + sfx.wind(FLASH, 72, 0.04), seed=71))
+    amb8 = party(FLASH, 71, 0.1) + sfx.wind(FLASH, 72, 0.04)
+    v, _ = voice_at("s5_照相", 0.6, 0.8)              # 「来来来，都看这边——一、二、三！」
+    if v is not None:
+        amb8 = A.place(amb8, v, 0.6)[: len(amb8)]
+    s.sound(A.tape(amb8, seed=71))
     s.sound(sfx.shutter(), at=s.t + FLASH)
     lines8 = [(0.6, 2.4, "照相的：来来来，都看这边——"), (2.7, 4.0, "一、二、三！")]
     frozen = None
