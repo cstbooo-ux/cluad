@@ -193,7 +193,7 @@ def ktv(img, text, prog, y=SRC_H - 62, size=44):
     """90年代卡拉OK字幕：白字黑边，从左到右变成蓝字白边。prog 0~1"""
     key = (text, size)
     if key not in _ktv_cache:
-        f = font("zcool", size)
+        f = font("sans", size, 900)          # 粗黑（综艺体的「白」上面那一点太小，做旧后看着像「巨」）
         d0 = ImageDraw.Draw(Image.new("L", (10, 10)))
         bb = d0.textbbox((0, 0), text, font=f, stroke_width=4)
         w, h = bb[2] - bb[0] + 8, bb[3] - bb[1] + 8
