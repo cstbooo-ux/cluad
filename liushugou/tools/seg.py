@@ -473,20 +473,66 @@ def vo_file(name):
     return hits[0] if hits else None
 
 
+# 分角色录的文件名里，角色也可以用这些别名（例如 s8_调解_卫东.m4a）
+ROLE_ALIAS = {"两个声音同时": ["卫东", "李卫东"], "年轻人": ["王小军"], "老板": ["刘德富"], "秀英": ["王秀英"],
+              "记者": ["小周"], "广播": ["村干部"]}
+
+
+def role_files(name, speakers):
+    """分角色录的配音：assets/audio/名字_角色.*（例如 s8_调解_秀英.m4a）"""
+    out = {}
+    for spk in speakers:
+        for alias in [spk] + ROLE_ALIAS.get(spk, []):
+            p = vo_file(f"{name}_{alias}")
+            if p:
+                out[spk] = p
+                break
+    return out
+
+
 def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
     """有配音就用配音（按停顿对齐字幕），没有就用占位人声 + 按字数估的时间。
+    配音可以是一个文件录全部（名字.*），也可以每个角色各录各的（名字_角色.*，只录自己的台词，
+    我按剧本顺序穿插起来）；缺的角色用占位人声。每个角色按 assets/voices.json 变声。
     lines: [(说话人, 台词[, 句前额外停顿])]；f0: 占位人声音高，可以是 {说话人: 音高}。
     返回 (音频, [(t0, t1, 说话人, 台词)], 总长)"""
-    from tools import sfx
+    from tools import sfx, voice as VC
     p = vo_file(name)
     if p:
         vo = A.load(p)
         spans = align(vo, len(lines))
         timed = [(start + a, start + b, ln[0], ln[1]) for (a, b), ln in zip(spans, lines)]
+        vo = VC.by_lines(vo, timed, start)
         return A.place(A.silence(0), vo, start), timed, start + len(vo) / A.SR
+    f0s = f0 if isinstance(f0, dict) else {}
+    speakers = list(dict.fromkeys(ln[0] for ln in lines))
+    files = role_files(name, speakers)
+    if files:
+        clips = {}
+        for k, (spk, fp) in enumerate(files.items()):
+            v = VC.for_role(spk, A.load(fp), seed=k)
+            idx = [i for i, ln in enumerate(lines) if ln[0] == spk]
+            for i, (a, b) in zip(idx, align(v, len(idx))):
+                clips[i] = v[int(max(0.0, a - 0.04) * A.SR):int((b + 0.1) * A.SR)]
+        y, t, timed = A.silence(0), start, []
+        for i, ln in enumerate(lines):
+            if len(ln) > 2:
+                t += ln[2]
+            if i in clips:
+                c = clips[i]
+                d = len(c) / A.SR - 0.14
+                lead = int(max(0.0, 0.04 - t) * A.SR)          # 开头太靠前就把多留的那一点剪掉
+                y = A.place(y, c[lead:], max(0.0, t - 0.04))
+            else:
+                d = est_dur(ln[1])
+                b = sfx.babble([(0.0, d)], d + 0.2, seed=babble_seed + i, f0=f0s.get(ln[0], f0 if not f0s else 125.0))
+                y = A.place(y, b, t)
+            timed.append((t, t + d, ln[0], ln[1]))
+            t += d + gap
+        end = timed[-1][1] + 0.3
+        return A.place(A.silence(end), y, 0), timed, end
     timed = lay_lines(lines, start=start, gap=gap)
     end = timed[-1][1] + 0.3
-    f0s = f0 if isinstance(f0, dict) else {}
     y = A.silence(end)
     for k, spk in enumerate(dict.fromkeys(sp for (_, _, sp, _) in timed)):
         iv = [(a, b) for (a, b, sp, _) in timed if sp == spk]

@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)
-pip install -q numpy pillow opencv-python-headless scipy fonttools brotli
+pip install -q numpy pillow opencv-python-headless scipy fonttools brotli pyworld
 npm install --silent
 mkdir -p fonts
 GF=https://raw.githubusercontent.com/google/fonts/main/ofl
