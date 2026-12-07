@@ -179,3 +179,37 @@ def drone(dur, f=41.0, amp=0.35):
     y = 0.5 * np.sin(2 * np.pi * f * tt) + 0.25 * np.sin(2 * np.pi * f * 2.01 * tt) \
         + 0.04 * np.sin(2 * np.pi * 440 * tt) + 0.04 * np.sin(2 * np.pi * 446.5 * tt)
     return (y * (tt / tt[-1]) ** 1.5 * amp).astype(np.float32)
+
+
+VOWELS = [(730, 1090, 2440), (270, 2290, 3010), (300, 870, 2240), (530, 1840, 2480), (570, 840, 2410)]
+
+
+def babble(intervals, total, seed=0, f0=125.0, amp=0.5):
+    """占位人声：听不清内容的"说话声"（声门脉冲 + 元音共振峰），只在 intervals 时间段里说。
+    用来在没有配音时听出节奏，配音到了就换掉。"""
+    from scipy import signal as S
+    rng = np.random.default_rng(seed)
+    y = A.silence(total)
+    for (t0, t1) in intervals:
+        t = t0
+        k = 0
+        while t < t1 - 0.08:
+            L = min(rng.uniform(0.13, 0.27), t1 - t)
+            m = int(L * SR)
+            tt = np.arange(m) / SR
+            decl = 1 - 0.18 * (t - t0) / max(0.5, t1 - t0)                   # 一句话里音调慢慢往下走
+            f = f0 * decl * (1 + rng.uniform(-0.12, 0.15)) * (1 + 0.08 * np.sin(np.pi * tt / L))
+            ph = np.cumsum(f) / SR
+            src = (np.diff(np.floor(ph), prepend=0) > 0).astype(np.float32)   # 脉冲串
+            src = S.lfilter([1], [1, -0.96], src)
+            F = VOWELS[rng.integers(len(VOWELS))]
+            v = sum(A.bp(src, fc * 0.88, fc * 1.12, order=2) * g for fc, g in zip(F, (1.0, 0.6, 0.25)))
+            env = np.sin(np.pi * np.clip(tt / L, 0, 1)) ** 0.6
+            syl = v * env
+            if rng.random() < 0.55:                                           # 声母：一小段噪声
+                c = int(rng.uniform(0.02, 0.06) * SR)
+                syl[:c] += A.bp(A.white(c, seed * 1000 + k), 2500, 7000) * 0.25 * np.hanning(c)
+            y = A.place(y, syl.astype(np.float32), t, rng.uniform(0.6, 1.0))
+            t += L + rng.uniform(0.0, 0.05)
+            k += 1
+    return A.normalize(y, amp)

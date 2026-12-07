@@ -21,7 +21,7 @@ _font_cache = {}
 
 
 def font(name, size, weight=None):
-    """name: sans / serif / calli(马善政毛笔楷) / xing(行书) / pixel(点阵) / wqy"""
+    """name: sans / serif / calli(马善政毛笔楷) / xing(行书) / zcool(综艺体) / pixel(点阵) / wqy"""
     key = (name, size, weight)
     if key in _font_cache:
         return _font_cache[key]
@@ -30,6 +30,7 @@ def font(name, size, weight=None):
         "serif": os.path.join(FONTS, "NotoSerifSC.ttf"),
         "calli": os.path.join(FONTS, "MaShanZheng-Regular.ttf"),
         "xing": os.path.join(FONTS, "ZhiMangXing-Regular.ttf"),
+        "zcool": os.path.join(FONTS, "ZCOOLQingKeHuangYou-Regular.ttf"),   # 粗黑综艺体（卡拉OK字幕）
         "pixel": "/usr/share/fonts/opentype/unifont/unifont.otf",
         "wqy": "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     }[name]

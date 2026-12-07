@@ -102,8 +102,10 @@ def _placeholder(aid, mouth=0.1, turn=0.0):
     for (cx, ty, r) in people:
         R = r * H
         x, y = cx * W + turn * R * 0.6, ty * H + R
-        d.rounded_rectangle([x - R * 2.1, y + R * 1.2, x + R * 2.1, y + R * 6], radius=R * 0.8, fill=(118, 122, 130))
-        d.ellipse([x - R, y - R, x + R, y + R * 1.05], fill=(150, 150, 156))
+        lw = max(2, int(R * 0.06))
+        d.rounded_rectangle([x - R * 2.1, y + R * 1.2, x + R * 2.1, y + R * 6], radius=R * 0.8, fill=(118, 122, 130),
+                            outline=(42, 44, 50), width=lw)
+        d.ellipse([x - R, y - R, x + R, y + R * 1.05], fill=(150, 150, 156), outline=(42, 44, 50), width=lw)
         for sx in (-1, 1):
             ex = x + sx * R * 0.38 + turn * R * 0.25
             d.ellipse([ex - R * 0.13, y - R * 0.2, ex + R * 0.13, y - R * 0.02], fill=(40, 40, 44))
@@ -112,7 +114,7 @@ def _placeholder(aid, mouth=0.1, turn=0.0):
                    y + R * 0.48 + mh / 2], fill=(70, 40, 44))
     f_big, f = font("sans", 84, 800), font("sans", 36, 500)
     tag = f"占位 {aid}" + ("（GIF）" if kind == "gif" else "")
-    for (yy, txt, ff, col) in [(0.13, tag, f_big, (255, 214, 60)), (0.87, desc, f, (235, 235, 235))]:
+    for (yy, txt, ff, col) in [(0.13, tag, f_big, (255, 214, 60)), (0.74, desc, f, (235, 235, 235))]:
         bb = d.textbbox((W / 2, yy * H), txt, font=ff, anchor="mm")
         d.rectangle([bb[0] - 24, bb[1] - 14, bb[2] + 24, bb[3] + 14], fill=(28, 30, 36))
         d.text((W / 2, yy * H), txt, font=ff, fill=col, anchor="mm")
@@ -160,6 +162,98 @@ def eyes(aid, frame=None):
         R = r * H
         out.append(((cx * W + tr * R * 0.85) / W, (ty * H + R - R * 0.11) / H, R * 1.45 / W, R * 0.42 / H, 0.0))
     return out
+
+
+def _sil(d, x, y, R, full=False):
+    """占位人物剪影：头 + 身子（full=True 时画到脚）"""
+    lw = max(2, int(R * 0.06))
+    d.rounded_rectangle([x - R * 2.1, y + R * 1.2, x + R * 2.1, y + R * (12 if full else 6)],
+                        radius=R * 0.8, fill=(108, 114, 128, 255), outline=(42, 44, 50, 255), width=lw)
+    if full:
+        for sx in (-1, 1):
+            xa, xb = sorted((x + sx * R * 0.25, x + sx * R * 1.3))
+            d.rectangle([xa, y + R * 11, xb, y + R * 18], fill=(70, 74, 86, 255))
+    d.ellipse([x - R, y - R, x + R, y + R * 1.05], fill=(150, 150, 156, 255), outline=(42, 44, 50, 255), width=lw)
+
+
+def fg_mask(aid, shape, idxs):
+    """图里第 idxs 个人的前景遮罩（0~1 浮点），用来把合成进去的人放到他们"身后"。
+    占位图按剪影算；真图读 meta.json 里的 "fg": [[[x,y],...], ...]（归一化多边形）"""
+    H, W = shape[:2]
+    m = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(m)
+    if find(aid) is None:
+        people = REG.get(aid, ("", "", []))[2]
+        for i in idxs:
+            cx, ty, r = people[i]
+            R = r * H
+            x, y = cx * W, ty * H + R
+            d.rounded_rectangle([x - R * 2.1, y + R * 1.2, x + R * 2.1, y + R * 6], radius=R * 0.8, fill=255)
+            d.ellipse([x - R, y - R, x + R, y + R * 1.05], fill=255)
+    else:
+        polys = _meta().get(aid, {}).get("fg", [])
+        if not polys:
+            print(f"  ! {aid} 是真图但 meta.json 里没有 fg 前景多边形，合成的人会盖在最上面")
+        for poly in polys:
+            d.polygon([(x * W, y * H) for x, y in poly], fill=255)
+    return np.asarray(m).astype(np.float32) / 255
+
+
+def cutout(aid="W7"):
+    """抠出单独站着的人（绿幕图）。返回 (RGBA 图, 头半径像素, 头中心(x,y)像素, 眼睛列表[归一化])"""
+    p = find(aid)
+    if p is None:
+        Wc, Hc, R = 600, 2000, 100
+        im = Image.new("RGBA", (Wc, Hc), (0, 0, 0, 0))
+        x, y = Wc / 2, R * 1.1
+        _sil(ImageDraw.Draw(im), x, y, R, full=True)
+        f = font("sans", 34, 700)
+        ImageDraw.Draw(im).text((x, y + R * 4), aid, font=f, fill=(255, 214, 60, 255), anchor="mm")
+        rgba = np.asarray(im)
+        eyes_ = [(x / Wc, (y - R * 0.11) / Hc, R * 1.45 / Wc, R * 0.42 / Hc, 0.0)]
+        return rgba, R, (x, y), eyes_
+    rgb = np.asarray(Image.open(p).convert("RGB")).astype(np.float32)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    key = np.clip((g - np.maximum(r, b) - 25) / 40, 0, 1)        # 绿得越多越透明
+    import cv2
+    a = cv2.GaussianBlur(1 - key, (0, 0), 1.0)
+    spill = np.minimum(g, np.maximum(r, b) + 10)                 # 去绿边
+    rgb[..., 1] = np.where(key > 0, spill, g)
+    rgba = np.dstack([rgb, a * 255]).clip(0, 255).astype(np.uint8)
+    H, W = rgba.shape[:2]
+    m = _meta().get(aid, {})
+    eyes_ = [tuple(e) for e in m.get("eyes", [])]
+    if not eyes_:
+        print(f"  ! {aid} 是真图但 meta.json 里还没有眼睛位置")
+        return rgba, W * 0.06, (W / 2, H * 0.1), []
+    cx, cy, w, h, _ = eyes_[0]
+    R = w * W / 1.45
+    return rgba, R, (cx * W, cy * H + 0.11 * R), eyes_
+
+
+def paste_person(base, aid_base, at, behind=(), aid_person="W7", _cache={}):
+    """把抠出来的人贴进 base 图。at=(头中心x, 头中心y, 头半径)，相对 base 归一化（半径按高度）。
+    behind: base 里挡在他前面的人（序号）。返回 (新图, 他的眼睛[(cx,cy,w,h,角度)] 相对 base 归一化)"""
+    import cv2
+    if aid_person not in _cache:
+        _cache[aid_person] = cutout(aid_person)
+    rgba, R, (hx, hy), eyes_ = _cache[aid_person]
+    H, W = base.shape[:2]
+    s = at[2] * H / R
+    M = np.float32([[s, 0, at[0] * W - hx * s], [0, s, at[1] * H - hy * s]])
+    lay = cv2.warpAffine(rgba, M, (W, H), flags=cv2.INTER_AREA, borderValue=(0, 0, 0, 0)).astype(np.float32)
+    a = lay[..., 3:] / 255
+    key = (aid_base, behind, base.shape)
+    if key not in _cache:
+        _cache[key] = fg_mask(aid_base, base.shape, behind)[..., None] if behind else 0.0
+    a = a * (1 - _cache[key])
+    out = (base * (1 - a) + lay[..., :3] * a).astype(np.uint8)
+    h0, w0 = rgba.shape[:2]
+    e2 = []
+    for (cx, cy, w, h, ang) in eyes_:
+        p = M @ np.array([cx * w0, cy * h0, 1.0])
+        e2.append((p[0] / W, p[1] / H, w * w0 * s / W, h * h0 * s / H, ang))
+    return out, e2
 
 
 def mouth_order(aid, n):

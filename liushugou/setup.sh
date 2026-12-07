@@ -10,6 +10,7 @@ GF=https://raw.githubusercontent.com/google/fonts/main/ofl
 dl() { [ -s "fonts/$2" ] || curl -sSL --max-time 180 -o "fonts/$2" "$GF/$1"; }
 dl "mashanzheng/MaShanZheng-Regular.ttf" MaShanZheng-Regular.ttf
 dl "zhimangxing/ZhiMangXing-Regular.ttf" ZhiMangXing-Regular.ttf
+dl "zcoolqingkehuangyou/ZCOOLQingKeHuangYou-Regular.ttf" ZCOOLQingKeHuangYou-Regular.ttf
 dl "notosanssc/NotoSansSC%5Bwght%5D.ttf" NotoSansSC.ttf
 dl "notoserifsc/NotoSerifSC%5Bwght%5D.ttf" NotoSerifSC.ttf
 # 点阵字（录像机屏显）用系统的 unifont；没有就装

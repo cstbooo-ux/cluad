@@ -134,10 +134,11 @@ def _ease(x):
     return x * x * (3 - 2 * x)
 
 
-def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None):
+def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None, rects=None):
     """
     imgs: 一张图或帧列表；r0/r1: 起止取景 (cx, cy, w)，归一化（w 是图宽的比例）
-    seq: 每个输出帧用 imgs 里的哪一帧
+    seq: 每个输出帧用 imgs 里的哪一帧（也可以每帧直接给一张图：imgs 传帧列表，seq 传 range）
+    rects: 每帧单独给取景（给了就不用 r0/r1）
     逐帧返回 (768x576 源画面, 仿射矩阵 M)
     """
     if isinstance(imgs, np.ndarray):
@@ -149,9 +150,10 @@ def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None):
     rot = _smooth_noise(n, seed + 4, 0.35) * shake
     for i in range(n):
         k = _ease(i / max(1, n - 1))
-        cx = (r0[0] + (r1[0] - r0[0]) * k) * W
-        cy = (r0[1] + (r1[1] - r0[1]) * k) * H
-        w = np.exp(np.log(r0[2] * W) + (np.log(r1[2] * W) - np.log(r0[2] * W)) * k)
+        a, b = (rects[i], rects[i]) if rects is not None else (r0, r1)
+        cx = (a[0] + (b[0] - a[0]) * k) * W
+        cy = (a[1] + (b[1] - a[1]) * k) * H
+        w = np.exp(np.log(a[2] * W) + (np.log(b[2] * W) - np.log(a[2] * W)) * k)
         cx += sx[i] * w * 0.006 * shake
         cy += sy[i] * w * 0.006 * shake
         M = cv2.getRotationMatrix2D((cx, cy), rot[i], SRC_W / w)
@@ -163,18 +165,22 @@ def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None):
         yield cv2.warpAffine(img, M, (SRC_W, SRC_H), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REFLECT), M
 
 
-def bars(out, aid, img_shape, M, fake=(), skip=(), frame=None):
-    """按素材的眼睛位置画遮挡条；fake 里的人（序号）遮挡条偏一点"""
+def bars(out, aid, img_shape, M, fake=(), skip=(), frame=None, extra=()):
+    """按素材的眼睛位置画遮挡条；fake 里的人（序号）遮挡条偏一点。
+    extra: 额外的眼睛 [(cx, cy, w, h, 角度, 是否伪人)]（例如合成进去的第二个新郎），坐标相对同一张图"""
     H, W = img_shape[:2]
-    s = np.sqrt(abs(np.linalg.det(M[:, :2])))
+    sx = np.hypot(M[0, 0], M[1, 0])          # 横向、纵向缩放分开算（翻页时只压横向）
+    sy = np.hypot(M[0, 1], M[1, 1])
     ang = np.degrees(np.arctan2(M[1, 0], M[0, 0]))
     kx, ky = out.shape[1] / SRC_W, out.shape[0] / SRC_H
-    for j, (cx, cy, w, h, a) in enumerate(AS.eyes(aid, frame)):
-        if j in skip:
+    items = [(e, j in fake) for j, e in enumerate(AS.eyes(aid, frame)) if j not in skip]
+    items += [(e[:5], bool(e[5])) for e in extra]
+    for (cx, cy, w, h, a), is_fake in items:
+        p = M[:2] @ np.array([cx * W, cy * H, 1.0])
+        bw, bh = w * W * sx * kx, h * H * sy * ky
+        if bw < 2:
             continue
-        p = M @ np.array([cx * W, cy * H, 1.0])
-        bw, bh = w * W * s * kx, h * H * s * ky
-        off = (FAKE_OFF[0] * bw, FAKE_OFF[1] * bh) if j in fake else (0, 0)
+        off = (FAKE_OFF[0] * bw, FAKE_OFF[1] * bh) if is_fake else (0, 0)
         out = eyebar.draw(out, p[0] * kx, p[1] * ky, bw, bh, a - ang, offset=off)
     return out
 
@@ -379,3 +385,61 @@ def photo_shot(img, n, r0, r1=None, size=OUT_SIZE):
         M = np.float32([[s, 0, size[0] / 2 - cx * s], [0, s, size[1] / 2 - cy * s]])
         yield cv2.warpAffine(img, M, size, flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
                              borderMode=cv2.BORDER_REFLECT)
+
+
+# ---------------- 配音 ----------------
+def align(vo, n_lines, min_gap=0.28):
+    """按停顿把一段配音切成 n_lines 句，返回 [(t0, t1)]（秒）。
+    录配音时每句之间停半秒左右，就能自动对上字幕。"""
+    hop = int(0.01 * A.SR)
+    e = np.sqrt(np.convolve(vo.astype(np.float64) ** 2, np.ones(hop * 3) / (hop * 3), "same")[::hop])
+    th = max(e.max() * 0.06, 1e-4)
+    on = e > th
+    segs, i = [], 0
+    while i < len(on):
+        if on[i]:
+            j = i
+            while j < len(on) and on[j]:
+                j += 1
+            segs.append([i * 0.01, j * 0.01])
+            i = j
+        else:
+            i += 1
+    merged = []
+    for s_ in segs:                      # 先把太近的合起来
+        if merged and s_[0] - merged[-1][1] < min_gap:
+            merged[-1][1] = s_[1]
+        else:
+            merged.append(s_)
+    while len(merged) > n_lines:         # 多了：合并间隔最小的
+        k = int(np.argmin([merged[i + 1][0] - merged[i][1] for i in range(len(merged) - 1)]))
+        merged[k][1] = merged[k + 1][1]
+        del merged[k + 1]
+    while 0 < len(merged) < n_lines:     # 少了：最长的一段对半切
+        k = int(np.argmax([b - a for a, b in merged]))
+        a, b = merged[k]
+        merged[k:k + 1] = [[a, (a + b) / 2], [(a + b) / 2, b]]
+    return [tuple(m) for m in merged]
+
+
+def vo_file(name):
+    """assets/audio/ 里找配音文件（任意格式），没有返回 None"""
+    import glob
+    hits = sorted(glob.glob(os.path.join(ASSETS, "audio", name + ".*")))
+    return hits[0] if hits else None
+
+
+def voice_track(name, lines, start=0.0, gap=0.45, babble_seed=0, f0=125.0):
+    """有配音就用配音（按停顿对齐字幕），没有就用占位人声 + 按字数估的时间。
+    lines: [(说话人, 台词[, 句前额外停顿])]。返回 (音频, [(t0, t1, 说话人, 台词)], 总长)"""
+    from tools import sfx
+    p = vo_file(name)
+    if p:
+        vo = A.load(p)
+        spans = align(vo, len(lines))
+        timed = [(start + a, start + b, ln[0], ln[1]) for (a, b), ln in zip(spans, lines)]
+        return A.place(A.silence(0), vo, start), timed, start + len(vo) / A.SR
+    timed = lay_lines(lines, start=start, gap=gap)
+    end = timed[-1][1] + 0.3
+    y = sfx.babble([(a, b) for (a, b, _, _) in timed], end, seed=babble_seed, f0=f0)
+    return y, timed, end
