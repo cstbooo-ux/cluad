@@ -364,3 +364,18 @@ def _talk(self, aid, vhs, lines, on=(), rect=(0.5, 0.45, 0.95), rect_end=None, l
 
 
 Seg.talk = _talk
+
+
+def photo_shot(img, n, r0, r1=None, size=OUT_SIZE):
+    """上传者那一层的照片：干净、不晃、直接按输出分辨率取景（慢推慢移）"""
+    r1 = r1 or r0
+    H, W = img.shape[:2]
+    for i in range(n):
+        k = _ease(i / max(1, n - 1))
+        cx = (r0[0] + (r1[0] - r0[0]) * k) * W
+        cy = (r0[1] + (r1[1] - r0[1]) * k) * H
+        w = np.exp(np.log(r0[2] * W) + (np.log(r1[2] * W) - np.log(r0[2] * W)) * k)
+        s = size[0] / w
+        M = np.float32([[s, 0, size[0] / 2 - cx * s], [0, s, size[1] / 2 - cy * s]])
+        yield cv2.warpAffine(img, M, size, flags=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
+                             borderMode=cv2.BORDER_REFLECT)
