@@ -1,5 +1,5 @@
 """
-段2（开头部分）：节目信息板 -> 黑场 -> 《乡土奇闻》三维片头
+段2（开头部分）：录像带②标签 -> 蓝屏 -> 节目信息板 -> 黑场 -> 《乡土奇闻》三维片头
 演播室部分等主持人图片和录音到了再接。
 需要先渲染：node tools/render3d.js scenes/title/index.html build/title_frames 300
 输出：out/s2_title.mp4
@@ -39,42 +39,29 @@ def slate():
 
 
 def main():
-    path = os.path.join(OUT, "s2_title.mp4")
-    enc = Encoder(path, OUT_SIZE)
-    aud = A.silence(0)
-    t, fi = 0.0, 0
-    sec = lambda n: int(round(n * FPS))
-
-    # 雪花进
-    for i in range(sec(0.5)):
-        enc.write(snow(fi, OUT_SIZE, seed=2)); fi += 1
-    aud = A.place(aud, A.fade(A.hp(A.white(int(0.5 * A.SR), 3), 300) * 0.2, 0.01, 0.02), t); t += 0.5
+    from tools.seg import Seg
+    sg = Seg("s2_title")
+    sg.tape_start("T2")           # 录像带②标签照片 -> 蓝屏 PLAY
+    sg.snow(0.5, seed=2)
 
     # 信息板 4.5s（开头几帧跟踪不稳）
     sl = slate()
-    for i in range(sec(4.5)):
+    sg.sound(A.tape(A.silence(5.5), hiss=0.006, seed=1))
+    for i in range(sg.n(4.5)):
         tr = max(0.0, 0.8 - i / 10) if i < 10 else 0.0
-        enc.write(vhs.process(sl, fi, tracking=tr)); fi += 1
-    aud = A.place(aud, A.tape(A.silence(4.5), hiss=0.006, seed=1), t); t += 4.5
-
+        sg.put(vhs.process(sl, sg.fi, tracking=tr))
     # 黑场 1s（带底噪的黑，不是数字黑）
     black = np.zeros((SRC_H, SRC_W, 3), np.uint8)
-    for i in range(sec(1.0)):
-        enc.write(vhs.process(black, fi)); fi += 1
-    aud = A.place(aud, A.tape(A.silence(1.0), hiss=0.006, seed=2), t); t += 1.0
+    for i in range(sg.n(1.0)):
+        sg.put(vhs.process(black, sg.fi))
 
     # 片头
     frames = sorted(glob.glob(os.path.join(BUILD, "title_frames", "f*.png")))
+    sg.sound(A.load(os.path.join(BUILD, "jingle.wav")))
     for p in frames:
         src = np.asarray(Image.open(p).convert("RGB"))
-        enc.write(vhs.process(src, fi)); fi += 1
-    aud = A.place(aud, A.load(os.path.join(BUILD, "jingle.wav")), t); t += len(frames) / FPS
-
-    aud = A.place(aud, A.silence(0.01), t)
-    wav = os.path.join(BUILD, "s2_title.wav")
-    A.save(wav, aud)
-    enc.close(wav)
-    print("wrote", path, f"{fi / FPS:.1f}s")
+        sg.put(vhs.process(src, sg.fi))
+    sg.close()
 
 
 if __name__ == "__main__":

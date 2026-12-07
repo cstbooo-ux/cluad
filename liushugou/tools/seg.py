@@ -1,0 +1,366 @@
+"""
+段落拼装工具：把常用的东西（黑场、雪花、蓝屏、录像带标签、上传者字幕卡、镜头运动、遮挡条、对口型、字幕）收在一起。
+
+    from tools.seg import Seg
+    s = Seg("s3")
+    s.label("T2")            # 录像带标签照片
+    s.blue_play()
+    ...
+    s.close()
+"""
+import os
+import numpy as np
+import cv2
+from PIL import Image, ImageDraw
+from tools.common import *
+from tools.vhs import VHS, snow as _snow
+from tools import audio as A
+from tools import assets as AS
+from tools import eyebar
+
+OUT_SIZE = (960, 720)
+FAKE_OFF = (0.10, 0.62)   # 伪人遮挡条偏移：横向偏 10% 条宽，纵向偏 62% 条高
+
+
+def vhs_cam(seed, night=False):
+    """摄像机原始素材"""
+    return VHS(seed=seed, out_size=OUT_SIZE, noise=1.35 if night else 0.9, jitter=0.9)
+
+
+def vhs_tv(seed):
+    """节目送审带（一代拷贝）"""
+    return VHS(seed=seed, out_size=OUT_SIZE, noise=0.75, jitter=0.7)
+
+
+def vhs_wedding(seed):
+    """婚庆录像带（拷贝了好几代，颜色更艳更糊）"""
+    return VHS(seed=seed, out_size=OUT_SIZE, noise=1.0, jitter=1.0, chroma=1.3, sat=1.0)
+
+
+# ---------------- 文字 ----------------
+def tv_sub(src, text, y=None, color=(255, 255, 255)):
+    """90年代电视字幕：白色黑体加黑边，画在做旧之前"""
+    im = Image.fromarray(src)
+    draw_text(im, (SRC_W / 2, y or SRC_H - 46), text, font("sans", 30, 700), fill=color,
+              anchor="mm", stroke=3, stroke_fill=(0, 0, 0))
+    return np.asarray(im)
+
+
+def up_sub(out, text, y=None, size=27):
+    """上传者加的现代字幕：白色细字带柔和阴影，画在做旧之后"""
+    im = Image.fromarray(out)
+    w, h = im.size
+    f = font("sans", size, 400)
+    yy = y or h - 44
+    sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).text((w / 2 + 1, yy + 2), text, font=f, fill=(0, 0, 0, 200), anchor="mm",
+                            stroke_width=3, stroke_fill=(0, 0, 0, 120))
+    im = im.convert("RGBA")
+    im.alpha_composite(sh)
+    ImageDraw.Draw(im).text((w / 2, yy), text, font=f, fill=(240, 240, 240, 255), anchor="mm")
+    return np.asarray(im.convert("RGB"))
+
+
+def osd(src, date, time=None):
+    """摄像机屏显：左下日期，右下时间（点阵字，画在做旧之前）"""
+    im = Image.fromarray(src)
+    pixel_text(im, (64, 488), date, scale=3)
+    if time:
+        pixel_text(im, (SRC_W - 64 - 24 * len(time), 488), time, scale=3)
+    return np.asarray(im)
+
+
+# ---------------- 说话 ----------------
+def est_dur(text):
+    n = sum(1 for c in text if '一' <= c <= '鿿')
+    pauses = sum(text.count(p) for p in "，。？！……")
+    return max(1.0, n / 4.3 + pauses * 0.18)
+
+
+def lay_lines(lines, start=0.0, gap=0.45):
+    """lines: [(说话人, 台词)] -> [(t0, t1, 说话人, 台词)]，按估算时长排开"""
+    out, t = [], start
+    for ln in lines:
+        spk, txt = ln[0], ln[1]
+        if len(ln) > 2:          # 第三项：这句之前额外停顿多久
+            t += ln[2]
+        d = est_dur(txt)
+        out.append((t, t + d, spk, txt))
+        t += d + gap
+    return out
+
+
+def speech_env(intervals, n, seed=1):
+    """在给定的时间段里生成假的说话音量（每秒约 4.5 个音节）"""
+    rng = np.random.default_rng(seed)
+    e = np.zeros(n)
+    for (t0, t1) in intervals:
+        t = t0
+        while t < t1:
+            i = int(t * FPS)
+            e[i:i + int(rng.integers(2, 5))] = rng.uniform(0.3, 1.0)
+            t += rng.uniform(0.17, 0.26)
+    return e
+
+
+def mouth_seq(env, order, seed=3):
+    """按音量挑嘴型帧；order 是从闭到张排好的帧号"""
+    rng = np.random.default_rng(seed)
+    rest, small = order[0], order[1:3] or order[:1]
+    mid, big = order[3:4] or small, order[4:] or order[-1:]
+    seq, cur = [], rest
+    for i, e in enumerate(env):
+        if i % 2 == 0:
+            if e < 0.1:
+                cur = rest
+            else:
+                grp = small if e < 0.35 else (mid if e < 0.6 else big)
+                ch = [g for g in grp if g != cur] or grp
+                cur = int(rng.choice(ch))
+        seq.append(cur)
+    return seq
+
+
+# ---------------- 镜头 ----------------
+def _smooth_noise(n, seed, scale):
+    rng = np.random.default_rng(seed)
+    k = max(2, n // 12 + 2)
+    pts = rng.normal(0, 1, k)
+    return np.interp(np.linspace(0, k - 1, n), np.arange(k), pts) * scale
+
+
+def _ease(x):
+    x = np.clip(x, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+def shot(imgs, n, r0, r1=None, seed=0, shake=1.0, seq=None):
+    """
+    imgs: 一张图或帧列表；r0/r1: 起止取景 (cx, cy, w)，归一化（w 是图宽的比例）
+    seq: 每个输出帧用 imgs 里的哪一帧
+    逐帧返回 (768x576 源画面, 仿射矩阵 M)
+    """
+    if isinstance(imgs, np.ndarray):
+        imgs = [imgs]
+    r1 = r1 or r0
+    H, W = imgs[0].shape[:2]
+    sx = _smooth_noise(n, seed, 1.0) + _smooth_noise(n, seed + 1, 0.35)
+    sy = _smooth_noise(n, seed + 2, 1.0) + _smooth_noise(n, seed + 3, 0.35)
+    rot = _smooth_noise(n, seed + 4, 0.35) * shake
+    for i in range(n):
+        k = _ease(i / max(1, n - 1))
+        cx = (r0[0] + (r1[0] - r0[0]) * k) * W
+        cy = (r0[1] + (r1[1] - r0[1]) * k) * H
+        w = np.exp(np.log(r0[2] * W) + (np.log(r1[2] * W) - np.log(r0[2] * W)) * k)
+        cx += sx[i] * w * 0.006 * shake
+        cy += sy[i] * w * 0.006 * shake
+        M = cv2.getRotationMatrix2D((cx, cy), rot[i], SRC_W / w)
+        M[0, 2] += SRC_W / 2 - cx
+        M[1, 2] += SRC_H / 2 - cy
+        img = imgs[seq[i] if seq is not None else 0]
+        if img.shape[:2] != (H, W):
+            img = cv2.resize(img, (W, H))
+        yield cv2.warpAffine(img, M, (SRC_W, SRC_H), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REFLECT), M
+
+
+def bars(out, aid, img_shape, M, fake=(), skip=(), frame=None):
+    """按素材的眼睛位置画遮挡条；fake 里的人（序号）遮挡条偏一点"""
+    H, W = img_shape[:2]
+    s = np.sqrt(abs(np.linalg.det(M[:, :2])))
+    ang = np.degrees(np.arctan2(M[1, 0], M[0, 0]))
+    kx, ky = out.shape[1] / SRC_W, out.shape[0] / SRC_H
+    for j, (cx, cy, w, h, a) in enumerate(AS.eyes(aid, frame)):
+        if j in skip:
+            continue
+        p = M @ np.array([cx * W, cy * H, 1.0])
+        bw, bh = w * W * s * kx, h * H * s * ky
+        off = (FAKE_OFF[0] * bw, FAKE_OFF[1] * bh) if j in fake else (0, 0)
+        out = eyebar.draw(out, p[0] * kx, p[1] * ky, bw, bh, a - ang, offset=off)
+    return out
+
+
+# ---------------- 段落 ----------------
+class Seg:
+    def __init__(self, name, size=OUT_SIZE):
+        self.name = name
+        self.size = size
+        self.path = os.path.join(OUT, f"{name}.mp4")
+        self.enc = Encoder(self.path, size)
+        self.aud = A.silence(0)
+        self.fi = 0
+
+    @property
+    def t(self):
+        return self.fi / FPS
+
+    @staticmethod
+    def n(d):
+        return int(round(d * FPS))
+
+    def put(self, frame):
+        self.enc.write(frame)
+        self.fi += 1
+
+    def sound(self, x, at=None, gain=1.0):
+        self.aud = A.place(self.aud, x, self.t if at is None else at, gain)
+
+    def black(self, d):
+        z = np.zeros((self.size[1], self.size[0], 3), np.uint8)
+        for _ in range(self.n(d)):
+            self.put(z)
+
+    def snow(self, d, seed=0, sound=True):
+        if sound:
+            self.sound(A.fade(A.hp(A.white(int(d * A.SR), seed + 3), 300) * 0.2, 0.005, 0.02))
+        for _ in range(self.n(d)):
+            self.put(_snow(self.fi, self.size, seed=seed))
+
+    def blue_play(self, d=1.3):
+        v = VHS(seed=4, out_size=self.size, noise=0.12, jitter=0.08, head_switch=False)
+        blue = Image.new("RGB", (SRC_W, SRC_H), (18, 30, 196))
+        pixel_text(blue, (56, 44), "PLAY ▶", scale=3)
+        blue = np.asarray(blue)
+        self.sound(A.lp(A.white(int(d * A.SR), 5), 120) * 0.02)
+        for _ in range(self.n(d)):
+            self.put(v.process(blue, self.fi))
+
+    def label(self, aid, d=4.5, center=None):
+        """录像带标签照片：现代手机照片，干净不做旧，慢推，前后淡入淡出"""
+        img = AS.image(aid)
+        H, W = img.shape[:2]
+        cx, cy = center or (W / 2, H / 2)
+        base_w = min(W, H * 4 / 3) * 0.92
+        n = self.n(d)
+        for i in range(n):
+            z = 1.0 + 0.07 * i / n
+            cw, ch = base_w / z, base_w / z * 0.75
+            x0 = int(np.clip(cx - cw / 2, 0, W - cw)); y0 = int(np.clip(cy - ch / 2, 0, H - ch))
+            crop = img[y0:y0 + int(ch), x0:x0 + int(cw)]
+            fr = cv2.resize(crop, self.size, interpolation=cv2.INTER_AREA)
+            a = min(1, i / 12) * min(1, (n - i) / 8)
+            self.put((fr * a).astype(np.uint8))
+        self.black(0.5)
+
+    def tape_start(self, aid, label_center=None):
+        self.label(aid, center=label_center)
+        self.blue_play()
+
+    def card(self, lines, hold=4.0, size=31):
+        """上传者字幕卡：黑底白字，逐条淡入淡出"""
+        for k, text in enumerate(lines):
+            h = hold if k < len(lines) - 1 else hold + 0.8
+            fin = fout = 0.7
+            total = fin + h + fout
+            n = self.n(total)
+            for i in range(n):
+                tt = i / FPS
+                a = min(1, tt / fin) if tt < fin else (1 if tt < fin + h else max(0, (total - tt) / fout))
+                img = Image.new("RGB", self.size, (0, 0, 0))
+                if a > 0:
+                    c = int(225 * a)
+                    ImageDraw.Draw(img).multiline_text((self.size[0] / 2, self.size[1] / 2), text,
+                                                       font=font("sans", size, 300), fill=(c, c, c),
+                                                       anchor="mm", align="center", spacing=18)
+                self.put(np.asarray(img))
+            self.black(0.35)
+
+    def close(self):
+        self.aud = A.place(self.aud, A.silence(0.01), self.t)
+        self.aud = self.aud[: int(self.t * A.SR)]
+        wav = os.path.join(BUILD, f"{self.name}.wav")
+        A.save(wav, self.aud)
+        self.enc.close(wav)
+        print("wrote", self.path, f"{self.t:.1f}s")
+        return self.path
+
+
+# ---------------- 人名条（90年代县台风格） ----------------
+def lower_third(src, title, name, alpha=1.0):
+    if alpha <= 0:
+        return src
+    img = Image.fromarray(src)
+    ov = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    ft, fn = font("sans", 24, 500), font("sans", 32, 700)
+    tw = d.textbbox((0, 0), title, font=ft)[2]
+    nw = d.textbbox((0, 0), name, font=fn)[2]
+    x0, y0, y1 = 70, 452, 508
+    x1 = x0 + 22 + tw + 18 + nw + 30
+    for x in range(x0, x1):
+        k = (x - x0) / (x1 - x0)
+        d.line([(x, y0), (x, y1)], fill=(int(10 + 20 * k), int(70 - 40 * k), int(170 - 90 * k), int(225 * alpha)))
+    d.rectangle([x0, y0 - 4, x1, y0 - 1], fill=(240, 200, 60, int(255 * alpha)))
+    d.text((x0 + 22, (y0 + y1) / 2), title, font=ft, fill=(230, 230, 230, int(255 * alpha)), anchor="lm")
+    d.text((x0 + 22 + tw + 18, (y0 + y1) / 2), name, font=fn, fill=(255, 255, 255, int(255 * alpha)), anchor="lm")
+    img = img.convert("RGBA")
+    img.alpha_composite(ov)
+    return np.asarray(img.convert("RGB"))
+
+
+def chunks(text, maxlen=16):
+    """把一句台词按标点切成适合字幕的小段"""
+    import re
+    parts = [p for p in re.split(r"(?<=[，。？！；])", text) if p.strip()]
+    out = []
+    for p in parts:
+        while len(p) > maxlen:
+            out.append(p[:maxlen]); p = p[maxlen:]
+        out.append(p)
+    return out
+
+
+def sub_at(timed, t):
+    """当前时刻应该显示的字幕（已按标点切段）"""
+    for (t0, t1, spk, txt) in timed:
+        if t0 <= t < t1 + 0.15:
+            cs = chunks(txt)
+            lens = np.cumsum([max(1, len(c)) for c in cs]) / sum(max(1, len(c)) for c in cs)
+            k = (t - t0) / max(0.01, t1 - t0)
+            idx = int(np.searchsorted(lens, min(k, 0.999), side="right"))
+            return cs[min(idx, len(cs) - 1)].rstrip("，"), spk
+    return None, None
+
+
+def _talk(self, aid, vhs, lines, on=(), rect=(0.5, 0.45, 0.95), rect_end=None, lower=None,
+          lower_range=(0.8, 5.5), fake=(), sub="tv", osd_date=None, osd_time=None, head=0.5, tail=0.7,
+          shake=0.5, seed=0, amb=None, seq=None, extra=0.0, prefix=()):
+    """
+    人物说话镜头。lines=[(说话人, 台词)]；on=画面里会动嘴的说话人；
+    sub: "tv"=节目字幕（做旧前）, "up"=上传者字幕（做旧后）, None=不加
+    prefix: 这些说话人的字幕前面加"某某："（画外音时用）
+    extra: 说完以后再停多久（例如盯着镜头笑）
+    返回排好的台词时间表（相对本镜头开始）
+    """
+    frames = AS.frames(aid)
+    order = AS.mouth_order(aid, len(frames))
+    timed = lay_lines(lines, start=head)
+    dur = (timed[-1][1] if timed else head) + tail + extra
+    n = self.n(dur)
+    if seq is None:
+        env = speech_env([(a, b) for (a, b, s_, _) in timed if s_ in on], n, seed=seed + 7)
+        seq = mouth_seq(env, order, seed=seed)
+    t_start = self.t
+    if amb is not None:
+        self.sound(amb(dur))
+    for i, (src, M) in enumerate(shot(frames, n, rect, rect_end, seed=seed, shake=shake, seq=seq)):
+        t = i / FPS
+        if lower:
+            a = min(1, max(0, (t - lower_range[0]) / 0.3)) * min(1, max(0, (lower_range[1] - t) / 0.3))
+            src = lower_third(src, lower[0], lower[1], a)
+        txt, spk = sub_at(timed, t)
+        if txt and spk in prefix:
+            txt = f"{spk}：{txt}"
+        if sub == "tv" and txt:
+            src = tv_sub(src, txt)
+        if osd_date:
+            tm = osd_time(t) if callable(osd_time) else osd_time
+            src = osd(src, osd_date, tm)
+        out = vhs.process(src, self.fi)
+        out = bars(out, aid, frames[seq[i]].shape, M, fake=fake, frame=seq[i])
+        if sub == "up" and txt:
+            out = up_sub(out, txt)
+        self.put(out)
+    return [(t_start + a, t_start + b, s_, x) for (a, b, s_, x) in timed]
+
+
+Seg.talk = _talk
