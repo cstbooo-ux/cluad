@@ -42,6 +42,17 @@ def voice_at(name, at, gain=1.0):
     return (A.load(p) * gain, at) if p else (None, at)
 
 
+def hidden_by_double(aid, base, pasted, frame=None):
+    """底图里哪些人的脸被贴进去的第二个新郎挡住了（这些人的遮挡条不画）"""
+    H, W = base.shape[:2]
+    out = []
+    for j, (cx, cy, w, h, a) in enumerate(AS.eyes(aid, frame)):
+        x, y = int(np.clip(cx * W, 0, W - 1)), int(np.clip(cy * H, 0, H - 1))
+        if np.abs(pasted[y, x].astype(int) - base[y, x].astype(int)).sum() > 40:
+            out.append(j)
+    return tuple(out)
+
+
 def double_at(aid):
     m = AS._meta().get(aid, {})
     at, behind = DOUBLE_AT[aid]
@@ -412,6 +423,7 @@ def main():
     for f in w6:
         img, deyes = AS.paste_person(f, "W6", at, behind)
         w6d.append(img)
+    hid6 = [hidden_by_double("W6", w6[k], w6d[k], k) for k in range(len(w6))]
     APPEAR, PUSH0, PUSH1, D6 = 3.0, 7.2, 11.6, 12.4
     n = s.n(D6)
     seq = [(i // 3) % len(w6) for i in range(n)]
@@ -440,7 +452,8 @@ def main():
         tr = 0.9 if APPEAR - 0.04 <= t < APPEAR + 0.12 else 0.0
         out = V.process(src, s.fi, tracking=tr)
         ex = [e + (True,) for e in deyes] if t >= APPEAR else []
-        out = bars(out, "W6", w6[seq[i]].shape, M, frame=seq[i], extra=ex)
+        sk = hid6[seq[i]] if t >= APPEAR else ()
+        out = bars(out, "W6", w6[seq[i]].shape, M, frame=seq[i], extra=ex, skip=sk)
         for (a_, b_, txt) in lines:
             if a_ <= t < b_:
                 out = up_sub(out, txt)
@@ -452,6 +465,7 @@ def main():
     at8, behind8 = double_at("W8")
     w8d, deyes8 = AS.paste_person(w8, "W8", at8, behind8)
     ex8 = [e + (True,) for e in deyes8]
+    hid8 = hidden_by_double("W8", w8, w8d)
     FLASH, D8 = 4.2, 7.6
     n = s.n(D8)
     amb8 = party(FLASH, 71, 0.1) + sfx.wind(FLASH, 72, 0.04)
@@ -473,7 +487,7 @@ def main():
             src = np.clip(src.astype(np.float32) + 255 * fl, 0, 255).astype(np.uint8)
         src = osd(src, DATE)
         out = V.process(src, s.fi, jitter=0.2 if t >= FLASH else None)
-        out = bars(out, "W8", w8.shape, M, extra=ex8)
+        out = bars(out, "W8", w8.shape, M, extra=ex8, skip=hid8)
         for (a, b, txt) in lines8:
             if a <= t < b:
                 out = up_sub(out, txt)
@@ -489,7 +503,7 @@ def main():
         img = ktv(img, "祝新郎新娘", (t - 0.8) / 1.8, y=SRC_H - 176)
         img = ktv(img, "白头偕老　早生贵子", (t - 2.8) / 3.0, y=SRC_H - 118)
         out = V.process(img, s.fi, jitter=0.2)
-        out = bars(out, "W6", w6[fr].shape, M, frame=fr, extra=[e + (True,) for e in deyes])
+        out = bars(out, "W6", w6[fr].shape, M, frame=fr, extra=[e + (True,) for e in deyes], skip=hid6[fr])
         a = min(1.0, (D7 - t) / 0.8)
         s.put((out * a).astype(np.uint8))
     s.snow(0.8, seed=57)

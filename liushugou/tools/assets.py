@@ -152,13 +152,48 @@ def is_fallback(aid):
     return _find_own(aid) is None and find(aid) is not None
 
 
+def _fix_text(img, fixes):
+    """改掉图里写错的字：meta 里 "fix_text": [[x0, y0, x1, y1, "新字"], ...]（归一化框）。
+    框里的笔迹先抹掉（按周围纸色补），再用行书字体按原来的墨色写上新字"""
+    import cv2
+    out = img.copy()
+    H, W = img.shape[:2]
+    for (x0, y0, x1, y1, txt) in fixes:
+        X0, Y0, X1, Y1 = int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H)
+        box = out[Y0:Y1, X0:X1]
+        L = box.mean(2)
+        ink = L < np.percentile(L, 60) - 25
+        dark = L < np.percentile(L[ink], 30) if ink.any() else ink
+        ink_col = np.median(box[dark], 0) if dark.any() else np.array([40, 50, 110])
+        mask = np.zeros((H, W), np.uint8)
+        mask[Y0:Y1, X0:X1] = cv2.dilate(ink.astype(np.uint8) * 255, np.ones((5, 5), np.uint8))
+        out = cv2.inpaint(out, mask, 7, cv2.INPAINT_TELEA)
+        # 圆珠笔：细笔画，字往右斜，大小高低不齐
+        lay = Image.new("L", (W, H), 0)
+        d = ImageDraw.Draw(lay)
+        rng = np.random.default_rng(len(txt))
+        size = int((Y1 - Y0) * 0.95)
+        x = X0 + (X1 - X0) * 0.02
+        for ch in txt:
+            f = font("sans", int(size * rng.uniform(0.9, 1.05)), 250)
+            d.text((x, (Y0 + Y1) / 2 + rng.uniform(-1.5, 1.5)), ch, font=f, fill=255, anchor="lm")
+            x += d.textlength(ch, font=f) * (0.82 if ch != "." else 0.7)
+        a = np.asarray(lay).astype(np.float32) / 255
+        sh = np.float32([[1, -0.18, 0.18 * (Y0 + Y1) / 2], [0, 1, 0]])          # 往右斜
+        a = cv2.warpAffine(a, sh, (W, H))
+        a = cv2.GaussianBlur(a, (0, 0), 0.6)[..., None] * 0.95
+        out = (out * (1 - a) + ink_col * a).astype(np.uint8)
+    return out
+
+
 def image(aid):
     """单张图（GIF 取第一帧），RGB uint8"""
     p = find(aid)
     if p is None:
         return _placeholder(aid)
-    im = Image.open(p)
-    return np.asarray(im.convert("RGB"))
+    im = np.asarray(Image.open(p).convert("RGB"))
+    fixes = (_meta().get(aid) or {}).get("fix_text") if _find_own(aid) else None
+    return _fix_text(im, fixes) if fixes else im
 
 
 def frames(aid, turn=None):
