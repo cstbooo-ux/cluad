@@ -19,7 +19,7 @@ from tools import assets as AS
 from tools import eyebar
 
 OUT_SIZE = (960, 720)
-FAKE_OFF = (0.10, 0.62)   # 伪人遮挡条偏移：横向偏 10% 条宽，纵向偏 62% 条高
+FAKE_OFF = (0.08, 0.45)   # 伪人遮挡条偏移：横向偏 8% 条宽，纵向偏 45% 条高（真图上眼睛上半露出来）
 
 
 def vhs_cam(seed, night=False):
@@ -51,7 +51,7 @@ def up_sub(out, text, y=None, size=27):
     im = Image.fromarray(out)
     w, h = im.size
     f = font("sans", size, 400)
-    yy = y or h - 44
+    yy = y or h - 28                       # 压在摄像机屏显日期下面，不和它重叠
     sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
     ImageDraw.Draw(sh).text((w / 2 + 1, yy + 2), text, font=f, fill=(0, 0, 0, 200), anchor="mm",
                             stroke_width=3, stroke_fill=(0, 0, 0, 120))
